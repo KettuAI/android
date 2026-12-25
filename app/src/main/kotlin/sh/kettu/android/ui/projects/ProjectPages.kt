@@ -1,7 +1,6 @@
 package sh.kettu.android.ui.projects
 import sh.kettu.android.system.BackgroundWords
 import sh.kettu.android.ui.common.topSafeInsetPadding
-
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -29,6 +28,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -112,6 +112,11 @@ import sh.kettu.android.ui.common.LocalDustCoordinator
 import sh.kettu.android.ui.common.LocalKettuHazeState
 import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.android.ui.common.DashedFolderMark
+import sh.kettu.android.ui.common.PinActionRunner
+import sh.kettu.android.ui.common.PinMenuDropdownEntry
+import sh.kettu.android.ui.common.PinPlacesBottomSheet
+import sh.kettu.android.ui.common.PinPlacesDropdownMenu
+import sh.kettu.android.ui.common.PinSheetRequest
 import sh.kettu.android.ui.common.ProjectIconMark
 import sh.kettu.android.ui.common.SessionIdCopyActions
 import sh.kettu.android.ui.common.SwipeRevealRow
@@ -127,6 +132,7 @@ import sh.kettu.android.ui.common.kettuGlass
 import sh.kettu.android.ui.common.kettuHazeSource
 import sh.kettu.android.ui.common.kettuPressScale
 import sh.kettu.android.ui.common.rememberKettuHazeState
+import sh.kettu.android.ui.common.showsComputerPinPlace
 import sh.kettu.android.ui.home.ArchiveProjectConfirmDialog
 import sh.kettu.android.ui.home.ArchiveSessionAsk
 import sh.kettu.android.ui.home.ArchiveSessionConfirmSheet
@@ -155,6 +161,7 @@ import sh.kettu.android.ui.newsession.resolveNewSessionAgentId
 import sh.kettu.android.ui.requests.requestHeadline
 import sh.kettu.android.ui.requests.requestIcon
 import sh.kettu.android.ui.session.SessionBackButton
+import sh.kettu.android.ui.subagents.SubagentCountBadge
 import sh.kettu.android.ui.swarm.SwarmSidebarMemberRows
 import sh.kettu.android.ui.swarm.SwarmUiCoordinator
 import sh.kettu.kit.client.gitStatus
@@ -164,7 +171,12 @@ import sh.kettu.kit.model.BotView
 import sh.kettu.kit.model.GitStatus
 import sh.kettu.kit.model.KettuThemeBackgroundRegion
 import sh.kettu.kit.model.LastTurn
+import sh.kettu.kit.model.PinMenuSpec
+import sh.kettu.kit.model.PinPlace
+import sh.kettu.kit.model.PinPlaceOption
+import sh.kettu.kit.model.PinTargetKind
 import sh.kettu.kit.model.Project
+import sh.kettu.kit.model.buildPinMenuSpec
 import sh.kettu.kit.model.ProjectSessionGroup
 import sh.kettu.kit.model.ProjectSessionOrder
 import sh.kettu.kit.model.ProjectWorktreeSettings
@@ -211,9 +223,12 @@ fun ProjectPageScreen(
     val dustCoordinator = LocalDustCoordinator.current
 
     // 仅订阅项目页实际关心的全局字段切片，不再订阅全部主机的完整流式状态
-    val projectAppSlice by app.state.collectSliceAsState { it.hosts to it.foldedParents }
+    val projectAppSlice by app.state.collectSliceAsState {
+        Triple(it.hosts, it.foldedParents, it.showsComputerPinPlace())
+    }
     val allHosts = projectAppSlice.first
     val foldedParents = projectAppSlice.second
+    val showComputerPlace = projectAppSlice.third
     val hostState by host.state.collectAsState()
     val requestSnapshot by app.requests.state.collectAsState()
 
@@ -224,6 +239,8 @@ fun ProjectPageScreen(
     var openedSwipeKey by remember { mutableStateOf<String?>(null) }
     var switcherMenuOpen by remember { mutableStateOf(false) }
     var moreMenuOpen by remember { mutableStateOf(false) }
+    var pinSheetRequest by remember { mutableStateOf<PinSheetRequest?>(null) }
+    val projectListState = rememberLazyListState()
     var importingOpen by remember { mutableStateOf(false) }
     var editingProjectOpen by remember { mutableStateOf(false) }
     var archivingProjectOpen by remember { mutableStateOf(false) }
@@ -388,6 +405,122 @@ fun ProjectPageScreen(
         openedSwipeKey = null
     }
 
+    val projectPinSpec = remember(
+        project?.pinnedAt,
+        project?.pinScope,
+        activePath,
+        hostState.noProject?.pinnedAt,
+        hostState.noProject?.pinScope,
+        showComputerPlace,
+        hostState.supportsSidebarPins,
+    ) {
+        when {
+            project != null -> buildPinMenuSpec(
+                kind = PinTargetKind.PROJECT,
+                isPinned = project.pinnedAt != null,
+                rawScope = project.pinScope,
+                showComputerPlace = showComputerPlace,
+                hostSupportsSidebarPins = hostState.supportsSidebarPins,
+            )
+            activePath == null -> buildPinMenuSpec(
+                kind = PinTargetKind.NO_PROJECT,
+                isPinned = hostState.noProject?.pinnedAt != null,
+                rawScope = hostState.noProject?.pinScope,
+                showComputerPlace = showComputerPlace,
+                hostSupportsSidebarPins = hostState.supportsSidebarPins,
+            )
+            else -> null
+        }
+    }
+
+    fun openSessionPinPlaces(session: SessionSummary) {
+        val spec = buildPinMenuSpec(
+            kind = if (session.scratch) PinTargetKind.SCRATCH_SESSION else PinTargetKind.SESSION,
+            isPinned = session.isPinned,
+            rawScope = session.pinScope,
+            showComputerPlace = showComputerPlace,
+            hostSupportsSidebarPins = hostState.supportsSidebarPins,
+        )
+        val placesSpec = when (spec) {
+            is PinMenuSpec.Places -> spec
+            is PinMenuSpec.PlainToggle -> PinMenuSpec.Places(
+                options = listOf(PinPlaceOption(spec.targetPlace, selected = spec.isPinned, enabled = true)),
+                showUnpin = spec.isPinned,
+                currentPlace = if (spec.isPinned) spec.targetPlace else null,
+            )
+        }
+        pinSheetRequest = PinSheetRequest(
+            title = session.displayTitle,
+            hostName = hostState.name,
+            spec = placesSpec,
+            onPickPlace = { place ->
+                PinActionRunner.pinSession(
+                    app = app,
+                    host = host,
+                    sessionId = session.id,
+                    place = place,
+                    showComputerPlace = showComputerPlace,
+                    scope = scope,
+                    listState = projectListState,
+                    alwaysShowToast = true,
+                )
+            },
+            onUnpin = {
+                PinActionRunner.pinSession(
+                    app = app,
+                    host = host,
+                    sessionId = session.id,
+                    place = null,
+                    showComputerPlace = showComputerPlace,
+                    alwaysShowToast = true,
+                )
+            },
+        )
+    }
+
+    fun openTaskPinPlaces(task: TaskSummary) {
+        val spec = buildPinMenuSpec(
+            kind = PinTargetKind.TASK,
+            isPinned = task.isPinned,
+            rawScope = task.pinScope,
+            showComputerPlace = showComputerPlace,
+            hostSupportsSidebarPins = hostState.supportsSidebarPins,
+        )
+        val placesSpec = when (spec) {
+            is PinMenuSpec.Places -> spec
+            is PinMenuSpec.PlainToggle -> PinMenuSpec.Places(
+                options = listOf(PinPlaceOption(spec.targetPlace, selected = spec.isPinned, enabled = true)),
+                showUnpin = spec.isPinned,
+                currentPlace = if (spec.isPinned) spec.targetPlace else null,
+            )
+        }
+        pinSheetRequest = PinSheetRequest(
+            title = task.title,
+            hostName = hostState.name,
+            spec = placesSpec,
+            onPickPlace = { place ->
+                PinActionRunner.pinTask(
+                    app = app,
+                    host = host,
+                    taskId = task.id,
+                    place = place,
+                    showComputerPlace = showComputerPlace,
+                    alwaysShowToast = true,
+                )
+            },
+            onUnpin = {
+                PinActionRunner.pinTask(
+                    app = app,
+                    host = host,
+                    taskId = task.id,
+                    place = null,
+                    showComputerPlace = showComputerPlace,
+                    alwaysShowToast = true,
+                )
+            },
+        )
+    }
+
     val hazeState = rememberKettuHazeState()
 
     CompositionLocalProvider(LocalKettuHazeState provides hazeState) {
@@ -410,6 +543,7 @@ fun ProjectPageScreen(
                     hostId = host.id,
                     hostState = hostState,
                     project = project,
+                    pinSpec = projectPinSpec,
                     currentSessionSort = currentItem.currentSessionSort,
                     isRepo = isRepo,
                     sessionCount = allNodes.size,
@@ -420,11 +554,30 @@ fun ProjectPageScreen(
                     onSwitcherMenuChange = { switcherMenuOpen = it },
                     onSwitchProject = ::switchInPlace,
                     onEditProject = { editingProjectOpen = true },
-                    onPinProjectToggle = {
-                        val p = project ?: return@ProjectTopBar
-                        scope.launch {
-                            ProjectRpcActions.pinProject(host, p.path, p.pinnedAt == null)
-                                .onFailure { host.reportActionError(it.message) }
+                    onPickProjectPinPlace = { place ->
+                        val targetPath = project?.path
+                        if (project != null || activePath == null) {
+                            PinActionRunner.pinProject(
+                                app = app,
+                                host = host,
+                                projectPath = targetPath,
+                                place = place,
+                                showComputerPlace = showComputerPlace,
+                                alwaysShowToast = true,
+                            )
+                        }
+                    },
+                    onUnpinProject = {
+                        val targetPath = project?.path
+                        if (project != null || activePath == null) {
+                            PinActionRunner.pinProject(
+                                app = app,
+                                host = host,
+                                projectPath = targetPath,
+                                place = null,
+                                showComputerPlace = showComputerPlace,
+                                alwaysShowToast = true,
+                            )
                         }
                     },
                     onChangeSessionSort = { sort ->
@@ -562,6 +715,7 @@ fun ProjectPageScreen(
                             } else {
                                 val pinnedShown = groups.firstOrNull()?.kind is ProjectSessionGroup.Kind.Pinned
                                 LazyColumn(
+                                    state = projectListState,
                                     modifier = Modifier
                                         .weight(1f)
                                         .fillMaxWidth(),
@@ -607,6 +761,7 @@ fun ProjectPageScreen(
                                             ProjectTreeNodeItem(
                                                 app = app,
                                                 node = node,
+                                                showComputerPlace = showComputerPlace,
                                                 online = online,
                                                 expanded = isExpanded,
                                                 nowMs = nowMs,
@@ -617,7 +772,17 @@ fun ProjectPageScreen(
                                                 onNavigate = onNavigate,
                                                 onOpenSession = { sid -> onNavigate(AppRoute.Session(SessionRef(host.id, sid))) },
                                                 onOpenTask = { tid -> onNavigate(AppRoute.Task(TaskRef(host.id, tid))) },
-                                                onPinSession = { s -> host.togglePinSession(s.id, !s.isPinned) },
+                                                onOpenSessionPinPlaces = ::openSessionPinPlaces,
+                                                onPinSessionDirect = { s, place ->
+                                                    PinActionRunner.pinSession(
+                                                        app = app,
+                                                        host = host,
+                                                        sessionId = s.id,
+                                                        place = place,
+                                                        showComputerPlace = showComputerPlace,
+                                                        alwaysShowToast = true,
+                                                    )
+                                                },
                                                 onMarkSessionReadToggle = { s -> host.markSessionUnread(s.id, !s.isUnread) },
                                                 onRenameSession = { s ->
                                                     renamingSession = s
@@ -632,7 +797,17 @@ fun ProjectPageScreen(
                                                     archiveSessionWithUndo(app, host, s, cascadeChildren = false)
                                                 },
                                                 onDeleteSession = { s -> pendingDeleteSession = s },
-                                                onPinTask = { t -> host.togglePinTask(t.id, t.pinnedAt == null) },
+                                                onOpenTaskPinPlaces = ::openTaskPinPlaces,
+                                                onPinTaskDirect = { t, place ->
+                                                    PinActionRunner.pinTask(
+                                                        app = app,
+                                                        host = host,
+                                                        taskId = t.id,
+                                                        place = place,
+                                                        showComputerPlace = showComputerPlace,
+                                                        alwaysShowToast = true,
+                                                    )
+                                                },
                                                 onArchiveTask = { t -> host.archiveTask(t.id, true) },
                                                 onDeleteTask = { t -> pendingDeleteTask = t },
                                             )
@@ -722,6 +897,13 @@ fun ProjectPageScreen(
             project = project,
             onDismiss = { archivingProjectOpen = false },
             onArchived = onBack,
+        )
+    }
+
+    pinSheetRequest?.let { request ->
+        PinPlacesBottomSheet(
+            request = request,
+            onDismiss = { pinSheetRequest = null },
         )
     }
 
@@ -908,6 +1090,7 @@ private fun ProjectTopBar(
     hostId: String,
     hostState: HostUiState,
     project: Project?,
+    pinSpec: PinMenuSpec?,
     currentSessionSort: SessionSort,
     isRepo: Boolean,
     sessionCount: Int,
@@ -918,7 +1101,8 @@ private fun ProjectTopBar(
     onSwitcherMenuChange: (Boolean) -> Unit,
     onSwitchProject: (String?) -> Unit,
     onEditProject: () -> Unit,
-    onPinProjectToggle: () -> Unit,
+    onPickProjectPinPlace: (PinPlace) -> Unit,
+    onUnpinProject: () -> Unit,
     onChangeSessionSort: (SessionSort) -> Unit,
     botsAtWork: List<ProjectBotWorkItem>,
     onOpenActiveBots: () -> Unit,
@@ -940,6 +1124,7 @@ private fun ProjectTopBar(
     var switcherEverOpened by remember { mutableStateOf(false) }
     var moreMenuEverOpened by remember { mutableStateOf(false) }
     var sortMenuOpen by remember { mutableStateOf(false) }
+    var pinPlacesOpen by remember { mutableStateOf(false) }
     if (switcherMenuOpen) switcherEverOpened = true
     if (moreMenuOpen) moreMenuEverOpened = true
     val duplicateNames = remember(switcherChoices) {
@@ -1207,27 +1392,14 @@ private fun ProjectTopBar(
                             expanded = moreMenuOpen,
                             onDismissRequest = { onMoreMenuChange(false) },
                         ) {
-                            if (project != null) {
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            text = if (project.pinnedAt != null) KettuStrings.t("Unpin project") else KettuStrings.t("Pin project"),
-                                            style = KettuType.rowTitle.copy(fontSize = 14.5.sp),
-                                            color = colors.ink,
-                                        )
-                                    },
-                                    leadingIcon = {
-                                        KettuIconView(
-                                            icon = if (project.pinnedAt != null) KettuIcon.Unpin else KettuIcon.Pin,
-                                            size = 16.dp,
-                                            tint = colors.ink,
-                                        )
-                                    },
+                            if (pinSpec != null) {
+                                PinMenuDropdownEntry(
+                                    spec = pinSpec,
                                     enabled = online,
-                                    onClick = {
-                                        onMoreMenuChange(false)
-                                        onPinProjectToggle()
-                                    },
+                                    onDismissParent = { onMoreMenuChange(false) },
+                                    onOpenPlaces = { pinPlacesOpen = true },
+                                    onPickPlace = onPickProjectPinPlace,
+                                    onUnpin = onUnpinProject,
                                 )
                             }
                             DropdownMenuItem(
@@ -1350,6 +1522,17 @@ private fun ProjectTopBar(
                         }
                     }
 
+                    if (pinPlacesOpen && pinSpec is PinMenuSpec.Places) {
+                        PinPlacesDropdownMenu(
+                            expanded = pinPlacesOpen,
+                            spec = pinSpec,
+                            hostName = hostState.name,
+                            onDismiss = { pinPlacesOpen = false },
+                            onPickPlace = onPickProjectPinPlace,
+                            onUnpin = onUnpinProject,
+                        )
+                    }
+
                     if (sortMenuOpen) {
                         DropdownMenu(
                             expanded = sortMenuOpen,
@@ -1390,6 +1573,7 @@ private fun ProjectTopBar(
 private fun ProjectTreeNodeItem(
     app: AppModel,
     node: HomeNode,
+    showComputerPlace: Boolean,
     online: Boolean,
     expanded: Boolean,
     nowMs: Long,
@@ -1400,13 +1584,15 @@ private fun ProjectTreeNodeItem(
     onNavigate: (AppRoute) -> Unit,
     onOpenSession: (String) -> Unit,
     onOpenTask: (String) -> Unit,
-    onPinSession: (SessionSummary) -> Unit,
+    onOpenSessionPinPlaces: (SessionSummary) -> Unit,
+    onPinSessionDirect: (SessionSummary, PinPlace?) -> Unit,
     onMarkSessionReadToggle: (SessionSummary) -> Unit,
     onRenameSession: (SessionSummary) -> Unit,
     onArchiveSessionAll: (SessionSummary) -> Unit,
     onArchiveSessionOnly: (SessionSummary) -> Unit,
     onDeleteSession: (SessionSummary) -> Unit,
-    onPinTask: (TaskSummary) -> Unit,
+    onOpenTaskPinPlaces: (TaskSummary) -> Unit,
+    onPinTaskDirect: (TaskSummary, PinPlace?) -> Unit,
     onArchiveTask: (TaskSummary) -> Unit,
     onDeleteTask: (TaskSummary) -> Unit,
 ) {
@@ -1414,6 +1600,47 @@ private fun ProjectTreeNodeItem(
     val haptic = LocalHapticFeedback.current
     val session = node.session
     val task = node.task
+    val canPinSession = session != null &&
+        session.parentId == null &&
+        !session.isBotWork &&
+        !session.isBotMain
+    val sessionPinSpec = remember(
+        session?.id,
+        session?.scratch,
+        session?.pinnedAt,
+        session?.pinScope,
+        showComputerPlace,
+        node.hostState.supportsSidebarPins,
+    ) {
+        if (session != null && canPinSession) {
+            buildPinMenuSpec(
+                kind = if (session.scratch) PinTargetKind.SCRATCH_SESSION else PinTargetKind.SESSION,
+                isPinned = session.isPinned,
+                rawScope = session.pinScope,
+                showComputerPlace = showComputerPlace,
+                hostSupportsSidebarPins = node.hostState.supportsSidebarPins,
+            )
+        } else {
+            null
+        }
+    }
+    val taskPinSpec = remember(
+        task?.id,
+        task?.pinnedAt,
+        task?.pinScope,
+        showComputerPlace,
+        node.hostState.supportsSidebarPins,
+    ) {
+        task?.let { t ->
+            buildPinMenuSpec(
+                kind = PinTargetKind.TASK,
+                isPinned = t.isPinned,
+                rawScope = t.pinScope,
+                showComputerPlace = showComputerPlace,
+                hostSupportsSidebarPins = node.hostState.supportsSidebarPins,
+            )
+        }
+    }
     val cachedSwarmSnapshot = session?.let { SwarmUiCoordinator.cachedSnapshot(node.host.id, it.id) }
     val swarmMembers = remember(session, cachedSwarmSnapshot, node.subagents) {
         if (session == null) {
@@ -1436,47 +1663,50 @@ private fun ProjectTreeNodeItem(
     }
     var menuOpen by remember(node.id) { mutableStateOf(false) }
     var menuEverOpened by remember(node.id) { mutableStateOf(false) }
-    val latestOnPinSession by rememberUpdatedState(onPinSession)
+    var pinPlacesMenuOpen by remember(node.id) { mutableStateOf(false) }
+    val latestOnOpenSessionPinPlaces by rememberUpdatedState(onOpenSessionPinPlaces)
     val latestOnMarkSessionReadToggle by rememberUpdatedState(onMarkSessionReadToggle)
     val latestOnArchiveSessionAll by rememberUpdatedState(onArchiveSessionAll)
     val latestOnDeleteSession by rememberUpdatedState(onDeleteSession)
-    val latestOnPinTask by rememberUpdatedState(onPinTask)
+    val latestOnOpenTaskPinPlaces by rememberUpdatedState(onOpenTaskPinPlaces)
     val latestOnArchiveTask by rememberUpdatedState(onArchiveTask)
     val latestOnDeleteTask by rememberUpdatedState(onDeleteTask)
 
-    val pinLabel = when {
-        session != null -> if (session.isPinned) KettuStrings.t("Unpin") else KettuStrings.t("Pin")
-        task != null -> if (task.pinnedAt != null) KettuStrings.t("Unpin") else KettuStrings.t("Pin")
-        else -> ""
-    }
+    val pinLabel = KettuStrings.t("Pin")
     val readLabel = if (session != null) {
         if (session.isUnread) KettuStrings.t("Read (mark read)") else KettuStrings.t("Unread")
     } else {
         ""
     }
-    val leadingActions = remember(session, task, pinLabel, readLabel, colors.usageOrange, colors.control) {
+    val leadingActions = remember(session, task, canPinSession, pinLabel, readLabel, colors.usageOrange, colors.control) {
         if (session != null) {
-            listOf(
-                SwipeRowAction(
-                    icon = if (session.isPinned) KettuIcon.Unpin else KettuIcon.Pin,
-                    label = pinLabel,
-                    backgroundColor = colors.usageOrange,
-                    onClick = { latestOnPinSession(session) },
-                ),
-                SwipeRowAction(
-                    icon = KettuIcon.CheckDouble,
-                    label = readLabel,
-                    backgroundColor = colors.control,
-                    onClick = { latestOnMarkSessionReadToggle(session) },
-                ),
-            )
+            buildList {
+                if (canPinSession) {
+                    add(
+                        SwipeRowAction(
+                            icon = KettuIcon.Pin,
+                            label = pinLabel,
+                            backgroundColor = colors.usageOrange,
+                            onClick = { latestOnOpenSessionPinPlaces(session) },
+                        ),
+                    )
+                }
+                add(
+                    SwipeRowAction(
+                        icon = KettuIcon.CheckDouble,
+                        label = readLabel,
+                        backgroundColor = colors.control,
+                        onClick = { latestOnMarkSessionReadToggle(session) },
+                    ),
+                )
+            }
         } else if (task != null) {
             listOf(
                 SwipeRowAction(
-                    icon = if (task.pinnedAt != null) KettuIcon.Unpin else KettuIcon.Pin,
+                    icon = KettuIcon.Pin,
                     label = pinLabel,
                     backgroundColor = colors.usageOrange,
-                    onClick = { latestOnPinTask(task) },
+                    onClick = { latestOnOpenTaskPinPlaces(task) },
                 ),
             )
         } else {
@@ -1740,6 +1970,10 @@ private fun ProjectTreeNodeItem(
                                 }
                             }
 
+                            if (session != null) {
+                                SubagentCountBadge(app = app, host = node.host, sessionId = session.id, onNavigate = onNavigate)
+                            }
+
                             if (node.children.isNotEmpty()) {
                                 Row(
                                     modifier = Modifier
@@ -1777,11 +2011,13 @@ private fun ProjectTreeNodeItem(
                                 app = app,
                                 host = node.host,
                                 session = session,
+                                showComputerPlace = showComputerPlace,
                                 hasKids = node.children.any { it.session != null },
                                 online = online,
                                 onDismiss = { menuOpen = false },
                                 onNavigate = onNavigate,
-                                onPinToggle = { onPinSession(session) },
+                                onOpenPinPlaces = { pinPlacesMenuOpen = true },
+                                onPinDirect = { place -> onPinSessionDirect(session, place) },
                                 onMarkReadToggle = { onMarkSessionReadToggle(session) },
                                 onRename = { onRenameSession(session) },
                                 onArchiveAll = { onArchiveSessionAll(session) },
@@ -1789,14 +2025,16 @@ private fun ProjectTreeNodeItem(
                                 onDelete = { onDeleteSession(session) },
                             )
                         } else if (task != null) {
-                            DropdownMenuItem(
-                                text = { Text(if (task.pinnedAt != null) KettuStrings.t("Unpin") else KettuStrings.t("Pin"), style = KettuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.ink) },
-                                leadingIcon = { KettuIconView(icon = if (task.pinnedAt != null) KettuIcon.Unpin else KettuIcon.Pin, size = 16.dp, tint = colors.ink) },
-                                onClick = {
-                                    menuOpen = false
-                                    onPinTask(task)
-                                },
-                            )
+                            if (taskPinSpec != null) {
+                                PinMenuDropdownEntry(
+                                    spec = taskPinSpec,
+                                    enabled = online,
+                                    onDismissParent = { menuOpen = false },
+                                    onOpenPlaces = { pinPlacesMenuOpen = true },
+                                    onPickPlace = { place -> onPinTaskDirect(task, place) },
+                                    onUnpin = { onPinTaskDirect(task, null) },
+                                )
+                            }
                             DropdownMenuItem(
                                 text = { Text(KettuStrings.t("Archive"), style = KettuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.ink) },
                                 leadingIcon = { KettuIconView(icon = KettuIcon.Archive, size = 16.dp, tint = colors.ink) },
@@ -1816,6 +2054,26 @@ private fun ProjectTreeNodeItem(
                             )
                         }
                     }
+                }
+                if (pinPlacesMenuOpen && session != null && sessionPinSpec is PinMenuSpec.Places) {
+                    PinPlacesDropdownMenu(
+                        expanded = pinPlacesMenuOpen,
+                        spec = sessionPinSpec,
+                        hostName = node.hostState.name,
+                        onDismiss = { pinPlacesMenuOpen = false },
+                        onPickPlace = { place -> onPinSessionDirect(session, place) },
+                        onUnpin = { onPinSessionDirect(session, null) },
+                    )
+                }
+                if (pinPlacesMenuOpen && task != null && taskPinSpec is PinMenuSpec.Places) {
+                    PinPlacesDropdownMenu(
+                        expanded = pinPlacesMenuOpen,
+                        spec = taskPinSpec,
+                        hostName = node.hostState.name,
+                        onDismiss = { pinPlacesMenuOpen = false },
+                        onPickPlace = { place -> onPinTaskDirect(task, place) },
+                        onUnpin = { onPinTaskDirect(task, null) },
+                    )
                 }
             }
         }
@@ -1851,10 +2109,10 @@ private fun ProjectTreeNodeItem(
                         app = app,
                         host = node.host,
                         child = child,
+                        showComputerPlace = showComputerPlace,
                         online = online,
                         onNavigate = onNavigate,
                         onOpenSession = { sid -> onOpenSession(sid) },
-                        onPinSession = onPinSession,
                         onMarkSessionReadToggle = onMarkSessionReadToggle,
                         onRenameSession = onRenameSession,
                         onArchiveSessionAll = onArchiveSessionAll,
@@ -1873,10 +2131,10 @@ private fun ProjectTreeChildRow(
     app: AppModel,
     host: HostModel,
     child: HomeChild,
+    showComputerPlace: Boolean,
     online: Boolean,
     onNavigate: (AppRoute) -> Unit,
     onOpenSession: (String) -> Unit,
-    onPinSession: (SessionSummary) -> Unit,
     onMarkSessionReadToggle: (SessionSummary) -> Unit,
     onRenameSession: (SessionSummary) -> Unit,
     onArchiveSessionAll: (SessionSummary) -> Unit,
@@ -1967,11 +2225,13 @@ private fun ProjectTreeChildRow(
                                 app = app,
                                 host = host,
                                 session = childSession,
+                                showComputerPlace = showComputerPlace,
                                 hasKids = false,
                                 online = online,
                                 onDismiss = { menuOpen = false },
                                 onNavigate = onNavigate,
-                                onPinToggle = { onPinSession(childSession) },
+                                onOpenPinPlaces = {},
+                                onPinDirect = {},
                                 onMarkReadToggle = { onMarkSessionReadToggle(childSession) },
                                 onRename = { onRenameSession(childSession) },
                                 onArchiveAll = { onArchiveSessionAll(childSession) },

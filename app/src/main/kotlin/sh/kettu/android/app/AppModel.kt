@@ -100,10 +100,15 @@ import sh.kettu.kit.client.accountAttach
 import sh.kettu.kit.client.outline
 import sh.kettu.kit.client.removeDevice
 import sh.kettu.kit.client.sessionOutputs
+import sh.kettu.kit.core.HostRpcException
 import sh.kettu.kit.core.KettuJson
+import sh.kettu.kit.model.CachedLists
 import sh.kettu.kit.model.ComposerPreferences
 import sh.kettu.kit.model.DeviceCache
 import sh.kettu.kit.model.DraftStore
+import sh.kettu.kit.model.NoProject
+import sh.kettu.kit.model.PinScope
+import sh.kettu.kit.model.Project
 import sh.kettu.kit.model.NewSessionDraftStore
 import sh.kettu.kit.model.ExternalNavRoute
 import sh.kettu.kit.model.ExternalNavTab
@@ -586,12 +591,20 @@ class AppModel(val context: Context) {
             )
         }
         NotificationActionReceiver.onQuestionAnswer = { hostId, sessionId, requestId, answer, onAccepted ->
-            hostModels[hostId]?.answerQuestionFromNotification(
-                sessionId = sessionId,
-                requestId = requestId,
-                answer = answer,
-                onAccepted = onAccepted,
-            )
+            val host = hostModels[hostId]
+            val typed = answer.text
+            if (host != null) {
+                host.answerQuestionFromNotification(
+                    sessionId = sessionId,
+                    requestId = requestId,
+                    answer = answer,
+                    onAccepted = onAccepted,
+                )
+            } else if (typed != null) {
+                // The computer is not among the paired ones, or they could not be read yet.
+                onAccepted()
+                notifications.showTypedAnswerUnused(hostId, sessionId, requestId, TypedAnswer(typed))
+            }
         }
     }
 
@@ -734,6 +747,25 @@ class AppModel(val context: Context) {
             showToast(words)
         } else {
             notifications.showAnswerNotSent(host.id, sessionId, words)
+        }
+    }
+
+    /** An answer typed under a notification was not used: a notification of its own keeps the text. */
+    internal fun onTypedAnswerUnused(host: HostModel, sessionId: String, requestId: String, answer: TypedAnswer) {
+        if (answer.why == TypedAnswer.Unused.GONE) requests.rereadSession(host, sessionId)
+        notifications.showTypedAnswerUnused(host.id, sessionId, requestId, answer)
+    }
+
+    /**
+     * Opens the session of a notification that keeps a typed answer. The text goes into an empty
+     * composer, and the notification goes with it; a composer that holds something stays as it is,
+     * and so does the notification. One put in before does not come back with an old intent.
+     */
+    fun openTypedAnswer(hostId: String, sessionId: String, requestId: String, text: String) {
+        openExternalSession(hostId, sessionId)
+        if (!notifications.keepsTypedAnswer(hostId, sessionId, requestId)) return
+        if (hostModels[hostId]?.sessionModel(sessionId)?.fillEmptyDraft(text) == true) {
+            notifications.cancelTypedAnswer(hostId, sessionId, requestId)
         }
     }
 
@@ -1080,12 +1112,82 @@ class AppModel(val context: Context) {
                 publicKey = ByteArray(32) { (it + 33).toByte() },
                 addresses = listOf(DirectAddress("192.168.1.88", 42420)),
                 platform = "linux",
-                version = "0.1.22",
+                version = "0.1.20",
                 deviceName = Build.MODEL ?: "Pixel 8",
             )
             val linuxModel = HostModel(linuxKnown, linuxChannel, null, this, drafts = drafts)
             demoHostIds += linuxModel.id
             hostModels[linuxModel.id] = linuxModel
+
+            val offlineChannel = FixtureChannel(
+                fallback = { _, _ -> throw HostRpcException("offline", "Computer is offline") },
+            )
+            val offlineKnown = KnownHost(
+                name = "build-01",
+                publicKey = ByteArray(32) { (it + 65).toByte() },
+                addresses = listOf(DirectAddress("192.168.1.99", 42420)),
+                platform = "linux",
+                version = "0.1.22",
+                deviceName = Build.MODEL ?: "Pixel 8",
+            )
+            val offlineModel = HostModel(offlineKnown, offlineChannel, null, this, drafts = drafts)
+            offlineModel.loadOfflineDemoLists(
+                cached = CachedLists(
+                    savedAt = (nowMs - 1_800_000.0).toLong(),
+                    projects = listOf(
+                        Project(
+                            path = "/srv/release-pipeline",
+                            name = "release-pipeline",
+                            missing = false,
+                            lastOpenedAt = nowMs - 2_000_000.0,
+                            pinnedAt = nowMs - 2_000_000.0,
+                            pinScope = PinScope.SIDEBAR,
+                        ),
+                        Project(
+                            path = "/srv/worker-scripts",
+                            name = "worker-scripts",
+                            missing = false,
+                            lastOpenedAt = nowMs - 5_400_000.0,
+                        ),
+                    ),
+                    noProject = NoProject(sidebarPins = true),
+                    sessions = listOf(
+                        SessionSummary(
+                            id = "sess-offline-1",
+                            agentId = "codex",
+                            projectPath = "/srv/release-pipeline",
+                            scratch = false,
+                            title = "Package nightly release",
+                            status = SessionStatus.READY,
+                            attention = SessionAttention.NONE,
+                            permissionCount = 0,
+                            createdAt = nowMs - 7_200_000.0,
+                            updatedAt = nowMs - 1_900_000.0,
+                            origin = SessionOrigin.USER,
+                            branch = "release/0.1",
+                            pinnedAt = nowMs - 600_000.0,
+                            pinScope = PinScope.SIDEBAR,
+                        ),
+                        SessionSummary(
+                            id = "sess-offline-2",
+                            agentId = "codex",
+                            projectPath = "/srv/worker-scripts",
+                            scratch = false,
+                            title = "Prune stale container layers",
+                            status = SessionStatus.READY,
+                            attention = SessionAttention.NONE,
+                            permissionCount = 0,
+                            createdAt = nowMs - 10_800_000.0,
+                            updatedAt = nowMs - 5_400_000.0,
+                            origin = SessionOrigin.USER,
+                            branch = "main",
+                        ),
+                    ),
+                ),
+                lastOnlineAtMs = (nowMs - 1_800_000.0).toLong(),
+            )
+            demoHostIds += offlineModel.id
+            hostModels[offlineModel.id] = offlineModel
         }
 
         visibleHostsInitialized = true
@@ -1309,6 +1411,10 @@ class AppModel(val context: Context) {
     private fun writeBooleanMapPref(key: String, value: Map<String, Boolean>) {
         prefs.edit().putString(key, KettuJson.encodeToString(value)).apply()
     }
+
+    /** Returns true when a Bot has a legacy phone-only pin mark in device preferences. */
+    fun isBotLocallyPinned(hostId: String, botId: String): Boolean =
+        botPrefsStore.isPinned(hostId, botId)
 
     /** Toggles whether a Bot is pinned at the top of Bot lists on this device. */
     fun togglePinBot(hostId: String, botId: String) {
@@ -2561,6 +2667,7 @@ class AppModel(val context: Context) {
         newSessionDrafts.store.flush()
         // ProcessLifecycleOwner.onStop 约延迟 700ms 才回调，此时已处深后台：仅维持/更新已启动的保活，不再新起服务
         syncWidgetsAndLiveNotifications(allowKeepAliveStart = false)
+        AppIconSwitcher.onLeftScreen(context)
     }
 
     /** Invoked when the user taps Stop on the background keep-alive notification. */

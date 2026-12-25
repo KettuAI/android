@@ -57,6 +57,7 @@ import sh.kettu.android.app.AppRoute
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.SessionRef
+import sh.kettu.android.app.formatModelChoiceLabel
 import sh.kettu.android.app.work
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.HostSystemIcon
@@ -1565,7 +1566,7 @@ fun BotTaskDetailScreen(
                     HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
                     BotDetailKeyValueRow(
                         KettuStrings.t("Agent"),
-                        listOfNotNull(req.agentId, req.model?.takeIf { it.isNotBlank() }).joinToString(" · "),
+                        listOfNotNull(req.agentId, hostState.formatModelChoiceLabel(req.agentId, req.model)).joinToString(" · "),
                     )
                     HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
                     BotDetailKeyValueRow(

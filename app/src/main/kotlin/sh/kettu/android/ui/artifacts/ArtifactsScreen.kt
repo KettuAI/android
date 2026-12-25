@@ -2218,7 +2218,7 @@ private fun ArtifactGalleryCard(
                 modifier = Modifier.weight(1f),
             )
             if (inTrash && art.deletedAt != null) {
-                val daysLeft = Artifacts.daysLeft(art.deletedAt!!, System.currentTimeMillis().toDouble())
+                val daysLeft = Artifacts.daysLeft(art.deletedAt!!, item.host.state.value.hostNow())
                 Text(
                     text = KettuStrings.tf("%lld days left", daysLeft),
                     style = KettuType.tag.copy(fontWeight = FontWeight.Medium),

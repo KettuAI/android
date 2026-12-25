@@ -184,7 +184,7 @@ class AgentOfficialDisabledRoutingTest {
     }
 
     @Test
-    fun `selectableModelChoices hides official models when officialDisabled and formats provider labels`() {
+    fun `selectableModels hides official models when officialDisabled and formats provider labels`() {
         val deepSeek = deepSeekProvider()
         val state = baseState(
             providers = listOf(deepSeek),
@@ -196,12 +196,12 @@ class AgentOfficialDisabledRoutingTest {
             ),
         )
 
-        val choices = state.selectableModelChoices("claude-code")
+        val choices = state.selectableModels("claude-code")
         assertTrue(choices.isNotEmpty())
         assertTrue(choices.none { it.value == "claude-sonnet-4-6" || it.value == "claude-opus-4-6" })
         val encodedChat = AgentProviderRouting.encodeProviderModelChoice(deepSeek.id, "deepseek-chat")
         assertTrue(choices.any { it.value == encodedChat })
-        assertEquals("DeepSeek V3 · DeepSeek", state.formatModelChoiceLabel("claude-code", encodedChat))
+        assertEquals("DeepSeek · DeepSeek V3", state.formatModelChoiceLabel("claude-code", encodedChat))
     }
 
     @Test

@@ -90,6 +90,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.Measurable
 import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -121,6 +122,7 @@ import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.SessionModel
 import sh.kettu.android.app.SessionProviderNotice
 import sh.kettu.android.app.SessionUiState
+import sh.kettu.android.app.modelOrigin
 import sh.kettu.android.app.resolvePendingSwitchOptions
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.HostSystemIcon
@@ -139,6 +141,7 @@ import sh.kettu.android.ui.common.DropdownMenu
 import sh.kettu.android.ui.common.HostLinkVisual
 import sh.kettu.android.ui.common.KettuGlassStyle
 import sh.kettu.android.ui.common.KettuRaise
+import sh.kettu.android.ui.common.ModelWithOrigin
 import sh.kettu.android.ui.common.rememberKettuHaptics
 import sh.kettu.android.ui.common.KettuSwitch
 import sh.kettu.android.ui.common.ModalBottomSheet
@@ -163,6 +166,7 @@ import sh.kettu.kit.model.ComposerGitHubChip
 import sh.kettu.kit.model.ComposerTrayFoldPolicy
 import sh.kettu.kit.model.ConfigOption
 import sh.kettu.kit.model.ConfigValue
+import sh.kettu.kit.model.ModelOrigin
 import sh.kettu.kit.model.ProjectIcon
 import sh.kettu.kit.model.ContentRef
 import sh.kettu.kit.model.GitHubIssue
@@ -202,6 +206,8 @@ import sh.kettu.kit.model.lengthMs
 import sh.kettu.kit.model.matchLeadingBotHandoff
 import sh.kettu.kit.model.mergedWithKettu
 import sh.kettu.kit.model.model
+import sh.kettu.kit.model.modelName
+import sh.kettu.kit.model.modelWords
 import sh.kettu.kit.model.plainText
 import sh.kettu.kit.model.resolvePromptCacheSnapshot
 import sh.kettu.kit.model.scope
@@ -435,9 +441,6 @@ fun ComposerTray(
     val activeProvider = sessionState.effectiveProvider
     val activeProviderRecord = remember(activeProvider, hostState.providers) {
         activeProvider?.let { ap -> hostState.providers.firstOrNull { it.id == ap.providerId } }
-    }
-    val activeProviderName = remember(activeProvider, activeProviderRecord) {
-        activeProvider?.let { activeProviderRecord?.name ?: it.providerId }
     }
     val activeProviderModelName = remember(activeProvider, activeProviderRecord) {
         activeProvider?.let { ap ->
@@ -737,11 +740,12 @@ fun ComposerTray(
         hostState.agents.firstOrNull { it.id == effectiveAgentId }
     }
 
-    val promptCacheSnapshot = remember(view, summary, currentAgent?.account) {
+    val promptCacheSnapshot = remember(view, summary, currentAgent?.account, hostState.clockOffsetMs) {
         resolvePromptCacheSnapshot(
             session = view,
             summary = summary,
             account = currentAgent?.account,
+            clockOffsetMs = hostState.clockOffsetMs,
         )
     }
     var cacheNowMs by remember(promptCacheSnapshot.expiry) {
@@ -956,8 +960,12 @@ fun ComposerTray(
         ) {
             if (switchTargetId != null) {
                 val targetName = hostState.agents.firstOrNull { it.id == switchTargetId }?.name ?: switchTargetId
-                val targetSummary = remember(pendingSwitchConfig) {
-                    formatPendingSwitchConfigSummary(pendingSwitchConfig)
+                val targetSummary = remember(pendingSwitchConfig, hostState, activeProvider, activeProviderModelName) {
+                    formatPendingSwitchConfigSummary(
+                        options = pendingSwitchConfig,
+                        origin = hostState.modelOrigin(switchTargetId, activeProvider, pendingSwitchConfig)?.text,
+                        providerModel = activeProviderModelName,
+                    )
                 }
                 SwitchAgentBanner(
                     targetAgentId = switchTargetId,
@@ -1425,7 +1433,7 @@ fun ComposerTray(
                 }
             }
 
-            // 7.3 Control row: bare +, bare icon-only mode, right-aligned bare model chip, and trailing actions
+            // 7.3 Control row: bare +, bare mode, right-aligned bare model chip, and trailing actions
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1440,24 +1448,6 @@ fun ComposerTray(
                     },
                 )
 
-                if (modeOption != null) {
-                    val modeValue = (modeOption.value as? ConfigValue.Text)?.value.orEmpty()
-                    val modeName = modeOption.valueName
-                    ComposerModeIconButton(
-                        modeValue = modeValue,
-                        modeName = modeName,
-                        pending = modeOption.pending,
-                        pendingModeName = modeOption.pendingValueName,
-                        open = showModePicker,
-                        enabled = !isArchived,
-                        showShortLabel = true,
-                        onClick = {
-                            haptics.contextClick()
-                            showModePicker = true
-                        },
-                    )
-                }
-
                 // Right-aligned bare model chip (follows target agent and active custom provider)
                 val effectiveOfficialDisabled = hostState.isOfficialDisabled(effectiveAgentId)
                 val hideOfficialModelLabel = effectiveOfficialDisabled &&
@@ -1470,7 +1460,7 @@ fun ComposerTray(
                         modelOption?.let { opt ->
                             val curVal = (opt.value as? ConfigValue.Text)?.value
                             val choice = opt.choices?.firstOrNull { it.value == curVal }
-                            if (choice != null) splitModelChoice(choice).first else opt.valueName
+                            choice?.modelName?.short ?: opt.valueName
                         } ?: (composerAgent?.name ?: effectiveAgentId)
                     }
                 val effortSuffix = if (ultracodeOn || hideOfficialModelLabel) {
@@ -1478,18 +1468,35 @@ fun ComposerTray(
                 } else {
                     effortOption?.let(::shownEffortLabel)
                 }
-                val chipSpeed = if (activeProviderName != null || hideOfficialModelLabel) null else activeSpeed
+                val chipSpeed = if (activeProvider != null || hideOfficialModelLabel) null else activeSpeed
+                val modelOrigin = remember(hostState, effectiveAgentId, activeProvider, effectiveOptions) {
+                    hostState.modelOrigin(effectiveAgentId, activeProvider, effectiveOptions)
+                }.takeUnless { hideOfficialModelLabel }
 
-                BoxWithConstraints(
+                ComposerModeAndModel(
                     modifier = Modifier.weight(1f),
-                    contentAlignment = Alignment.CenterEnd,
-                ) {
-                    val availableWidth = maxWidth
-                    val modelChip: @Composable (Boolean) -> Unit = { compactSpeed ->
+                    mode = { label ->
+                        if (modeOption != null) {
+                            ComposerModeIconButton(
+                                modeValue = (modeOption.value as? ConfigValue.Text)?.value.orEmpty(),
+                                modeName = modeOption.valueName,
+                                pending = modeOption.pending,
+                                pendingModeName = modeOption.pendingValueName,
+                                open = showModePicker,
+                                enabled = !isArchived,
+                                showShortLabel = label,
+                                onClick = {
+                                    haptics.contextClick()
+                                    showModePicker = true
+                                },
+                            )
+                        }
+                    },
+                    model = { compactSpeed ->
                         ModelComposerPill(
                             agentId = effectiveAgentId,
                             modelName = currentModelName,
-                            providerName = activeProviderName,
+                            origin = modelOrigin,
                             activeSpeed = chipSpeed,
                             effortLabel = effortSuffix,
                             ultracodeOn = ultracodeOn,
@@ -1498,17 +1505,8 @@ fun ComposerTray(
                             open = showModelPicker,
                             onClick = { showModelPicker = true },
                         )
-                    }
-                    if (chipSpeed?.isSelect == true) {
-                        HorizontalFitOrCompact(
-                            availableWidth = availableWidth,
-                            full = { modelChip(false) },
-                            compact = { modelChip(true) },
-                        )
-                    } else {
-                        modelChip(false)
-                    }
-                }
+                    },
+                )
 
                 // Trailing action controls: primary fixed on rightmost edge; separate Stop slides in on the left
                 val actionState = resolveComposerActionControls(
@@ -1857,12 +1855,15 @@ private fun RewoundBanner(
  * Formats the target agent's effective model, speed tier, and reasoning effort summary displayed
  * in [SwitchAgentBanner] before the handoff message is sent.
  */
-internal fun formatPendingSwitchConfigSummary(options: List<ConfigOption>): String? {
+internal fun formatPendingSwitchConfigSummary(
+    options: List<ConfigOption>,
+    origin: String? = null,
+    providerModel: String? = null,
+): String? {
     val modelOpt = options.firstOrNull { it.category == ConfigOption.Category.MODEL && !it.isBoolean }
-    val modelName = modelOpt?.let { opt ->
+    val modelName = providerModel ?: modelOpt?.let { opt ->
         val curVal = (opt.value as? ConfigValue.Text)?.value
-        val choice = opt.choices?.firstOrNull { it.value == curVal }
-        if (choice != null) splitModelChoice(choice).first else opt.valueName
+        opt.choices?.firstOrNull { it.value == curVal }?.modelName?.short ?: opt.valueName
     }?.takeIf { it.isNotBlank() }
     val ultracodeOn = options.switches().any {
         it.id.contains("ultra", ignoreCase = true) && it.isBooleanOn
@@ -1874,7 +1875,7 @@ internal fun formatPendingSwitchConfigSummary(options: List<ConfigOption>): Stri
         effortOpt?.let(::shownEffortLabel)?.takeIf { it.isNotBlank() }
     }
     val speedLabel = options.activeSpeed()?.label?.takeIf { it.isNotBlank() }
-    val parts = listOfNotNull(modelName, speedLabel, effortLabel)
+    val parts = listOfNotNull(origin.takeIf { modelName != null }, modelName, speedLabel, effortLabel)
     return parts.takeIf { it.isNotEmpty() }?.joinToString(" · ")
 }
 
@@ -2918,6 +2919,35 @@ internal fun ComposerModeIconButton(
     }
 }
 
+/**
+ * The mode button at the start of the room between the other buttons, and the model's at its end. Where they do
+ * not both fit whole, the mode leaves out its label, then the speed its word, and then the model's button decides.
+ */
+@Composable
+private fun ComposerModeAndModel(
+    mode: @Composable (label: Boolean) -> Unit,
+    model: @Composable (compactSpeed: Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Layout(
+        contents = listOf({ mode(true) }, { mode(false) }, { model(false) }, { model(true) }),
+        modifier = modifier,
+    ) { (labelled, icon, whole, compact), constraints ->
+        val gap = 4.dp.roundToPx()
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        fun List<Measurable>.width() = firstOrNull()?.maxIntrinsicWidth(Constraints.Infinity) ?: 0
+        val modeFits = labelled.width() + gap + whole.width() <= loose.maxWidth
+        val start = (if (modeFits) labelled else icon).firstOrNull()?.measure(loose)
+        val room = (loose.maxWidth - (start?.let { it.width + gap } ?: 0)).coerceAtLeast(0)
+        val end = (if (whole.width() <= room) whole else compact).first().measure(loose.copy(maxWidth = room))
+        val height = maxOf(start?.height ?: 0, end.height)
+        layout(loose.maxWidth, height) {
+            start?.placeRelative(0, (height - start.height) / 2)
+            end.placeRelative(loose.maxWidth - end.width, (height - end.height) / 2)
+        }
+    }
+}
+
 /** Agent mark with a crisp bottom-end green online indicator dot while its computer is connected. */
 @Composable
 internal fun OnlineAgentMark(
@@ -3184,18 +3214,18 @@ internal fun ComposerActionControls(
 }
 
 /**
- * Formats the TalkBack accessibility label for the composer model trigger, naming the active
- * speed tier (and optional effort/mode label) alongside the model name.
+ * Formats the TalkBack accessibility label for the composer model trigger: where the model comes from,
+ * its name, and the active speed tier (and optional effort/mode label).
  */
 internal fun formatModelAccessibilityLabel(
     modelName: String,
     activeSpeed: ActiveSpeed? = null,
     effortLabel: String? = null,
-    providerName: String? = null,
+    origin: String? = null,
 ): String {
     val detail = buildList {
+        origin?.takeIf { it.isNotBlank() }?.let { add(it) }
         add(modelName)
-        providerName?.takeIf { it.isNotBlank() }?.let { add(it) }
         activeSpeed?.label?.takeIf { it.isNotBlank() }?.let { add(it) }
         effortLabel?.takeIf { it.isNotBlank() }?.let { add(it) }
     }.joinToString(", ")
@@ -3204,8 +3234,8 @@ internal fun formatModelAccessibilityLabel(
 
 /**
  * Bare composer model trigger (transparent at rest, subtle `colors.hover` fill only when pressed
- * or open): online agent mark, medium ink model name, optional provider label, speed indicator,
- * muted effort or Ultracode suffix, and always-visible trailing chevron.
+ * or open): online agent mark, muted [origin] before the medium ink model name, speed indicator, muted effort
+ * or Ultracode suffix, and always-visible trailing chevron. [ModelWithOrigin] says what gives way in a narrow one.
  */
 @Composable
 internal fun ModelComposerPill(
@@ -3217,7 +3247,7 @@ internal fun ModelComposerPill(
     compactSpeed: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    providerName: String? = null,
+    origin: ModelOrigin? = null,
     online: Boolean = true,
     open: Boolean = false,
     enabled: Boolean = true,
@@ -3229,7 +3259,7 @@ internal fun ModelComposerPill(
         modelName = modelName,
         activeSpeed = activeSpeed,
         effortLabel = if (ultracodeOn) "Ultracode" else effortLabel,
-        providerName = providerName,
+        origin = origin?.text,
     )
     val displayEffort = effortLabel?.takeIf { it.isNotBlank() }?.let(::compactComposerEffortLabel)
     val modelTextStyle = KettuType.facts.copy(
@@ -3264,47 +3294,31 @@ internal fun ModelComposerPill(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         OnlineAgentMark(agentId = agentId, size = 16.dp, online = online)
-        Row(
+        ModelWithOrigin(
+            origin = origin,
+            name = modelName,
+            nameStyle = modelTextStyle,
+            quietStyle = effortTextStyle,
+            quietColor = colors.threadMuted,
             modifier = Modifier.weight(1f, fill = false),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            effort = displayEffort?.takeUnless { ultracodeOn },
         ) {
-            Text(
-                text = modelName,
-                style = modelTextStyle,
-                color = colors.ink,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
-            )
-            if (!providerName.isNullOrBlank()) {
-                Text(
-                    text = "\u00B7 $providerName",
-                    style = effortTextStyle,
-                    color = colors.threadMuted,
-                    maxLines = 1,
-                    softWrap = false,
-                )
-            }
-            if (activeSpeed != null) {
-                SpeedTierIndicator(speed = activeSpeed, compact = compactSpeed)
-            }
-            if (ultracodeOn) {
-                Text(
-                    text = "Ultracode",
-                    style = modelTextStyle,
-                    color = colors.ultra,
-                    maxLines = 1,
-                    softWrap = false,
-                )
-            } else if (!displayEffort.isNullOrBlank()) {
-                Text(
-                    text = displayEffort,
-                    style = effortTextStyle,
-                    color = colors.threadMuted,
-                    maxLines = 1,
-                    softWrap = false,
-                )
+            if (activeSpeed != null || ultracodeOn) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    if (activeSpeed != null) SpeedTierIndicator(speed = activeSpeed, compact = compactSpeed)
+                    if (ultracodeOn) {
+                        Text(
+                            text = "Ultracode",
+                            style = modelTextStyle,
+                            color = colors.ultra,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
             }
         }
         KettuIconView(icon = KettuIcon.ChevronDown, size = 14.dp, tint = colors.threadFaint)
@@ -3365,7 +3379,7 @@ private fun ProviderSwitchBanner(
     onUndo: () -> Unit,
 ) {
     val colors = Palette.colors
-    val targetLabel = "${notice.targetProviderName} \u00B7 ${notice.targetModelName}"
+    val targetLabel = modelWords(notice.targetOrigin, notice.targetModelName)
     val message = if (notice.mode == SessionProviderNotice.Mode.HANDOFF) {
         KettuStrings.tf("Next message hands off to %@.", targetLabel)
     } else {

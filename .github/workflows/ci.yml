@@ -39,6 +39,23 @@ jobs:
         run: |
           node --test tools/l10n/check-counts.test.mjs
           node tools/l10n/check-counts.mjs
+      # 文案表由 iOS 文案与 tools/l10n/android-*.json 生成：来源互相冲突，或生成结果与仓库内的不一致时失败。
+      - if: steps.changes.outputs.gradle == 'true'
+        name: 读取文案所用的 iOS 提交
+        id: ios
+        run: echo "commit=$(cat tools/l10n/ios-commit)" >> "$GITHUB_OUTPUT"
+      - if: steps.changes.outputs.gradle == 'true'
+        uses: actions/checkout@v5
+        with:
+          repository: KettuAI/ios
+          ref: ${{ steps.ios.outputs.commit }}
+          path: build/ios-texts
+          sparse-checkout: |
+            Kettu/Resources
+            Packages/KettuKit/Sources/KettuKit/Resources
+      - if: steps.changes.outputs.gradle == 'true'
+        name: 文案生成检查
+        run: node tools/l10n/generate.mjs build/ios-texts --check
       - if: steps.changes.outputs.gradle == 'true'
         uses: actions/setup-java@v5
         with:

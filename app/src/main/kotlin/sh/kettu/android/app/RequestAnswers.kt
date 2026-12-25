@@ -225,7 +225,7 @@ class RequestAnswerer(
         )
     }
 
-    /** Sends [call] as the answer to the request [requestId] names, its [answerKey]. */
+    /** Sends [call] as the answer to the request [requestId] names, its [answerKey]. [onGone] takes the place of [gone]. */
     fun send(
         sessionId: String,
         requestId: String,
@@ -236,6 +236,7 @@ class RequestAnswerer(
         onRestrictedFailure: (() -> Unit)? = null,
         onAccepted: () -> Unit = {},
         onFailed: (String) -> Unit = {},
+        onGone: () -> Unit = { gone(sessionId) },
         onSettled: () -> Unit = {},
         onAnswered: (Any?) -> Unit = {},
     ): Boolean {
@@ -254,7 +255,7 @@ class RequestAnswerer(
                 } catch (e: Throwable) {
                     // Answered first on another device, or ended: nothing waits for this answer any more.
                     if (e is HostRpcException && e.code == "not_found") {
-                        gone(sessionId)
+                        onGone()
                         return@launch
                     }
                     if (e is HostRpcException && e.code == "restricted") {
@@ -269,7 +270,7 @@ class RequestAnswerer(
                                 throw fe
                             } catch (fe: Throwable) {
                                 if (fe is HostRpcException && fe.code == "not_found") {
-                                    gone(sessionId)
+                                    onGone()
                                     return@launch
                                 }
                                 onRestrictedFailure?.invoke()
@@ -617,7 +618,7 @@ internal fun failureWords(error: Throwable, computer: String): String {
         error.code == "busy" && (error.message.isBlank() || error.message.equals("busy", ignoreCase = true)) ->
             KettuStrings.tf("%@ is busy with this right now. Try again in a moment.", computer)
         error.code == "restricted" && error.isOfficialRelayRestricted ->
-            KettuStrings.t("Remote Desktop is not available over the Community Sponsored Pool or main relay. Connect on the same network, via VPN, peer-to-peer, Official Relay (Pro), or a self-hosted relay.")
+            KettuStrings.t("Remote Desktop is not available over the Community Sponsored Pool or main relay. Connect on the same network, via VPN, peer-to-peer, Official Relay, or a self-hosted relay.")
         error.message.isNotBlank() -> error.message
         else -> KettuStrings.t("Something went wrong on this phone. Try again.")
     }

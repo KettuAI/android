@@ -94,8 +94,16 @@ import sh.kettu.android.ui.common.KettuSwitch
 import sh.kettu.android.ui.common.KettuTag
 import sh.kettu.android.ui.common.LazyListKeyUtils
 import sh.kettu.android.ui.common.ModalBottomSheet
+import sh.kettu.android.ui.common.PinActionRunner
+import sh.kettu.android.ui.common.PinPlacesBottomSheet
+import sh.kettu.android.ui.common.PinSheetRequest
 import sh.kettu.android.ui.common.ProjectIconMark
 import sh.kettu.android.ui.common.ProjectIconPickerSheet
+import sh.kettu.android.ui.common.showsComputerPinPlace
+import sh.kettu.kit.model.PinMenuSpec
+import sh.kettu.kit.model.PinPlaceOption
+import sh.kettu.kit.model.PinTargetKind
+import sh.kettu.kit.model.buildPinMenuSpec
 import sh.kettu.android.ui.remotedesktop.RemoteDesktopHostNavEntry
 import sh.kettu.android.ui.remotedesktop.rememberRemoteDesktopStatus
 import sh.kettu.android.ui.remotedesktop.remoteDesktopPathText
@@ -683,7 +691,7 @@ fun HostDashboardScreen(
                                 val groups = hostUi.relayGroups
                                 if (groups != null) {
                                     if (sh.kettu.kit.remote.RelayGroup.OFFICIAL in groups) {
-                                        add(HostRelayPreference.PREFER_OFFICIAL to KettuStrings.t("Official Relay (Pro)"))
+                                        add(HostRelayPreference.PREFER_OFFICIAL to KettuStrings.t("Official relay"))
                                     }
                                     if (sh.kettu.kit.remote.RelayGroup.COMMUNITY in groups) {
                                         add(HostRelayPreference.PREFER_COMMUNITY to KettuStrings.t("Community pool"))
@@ -2698,6 +2706,7 @@ fun HostSessionsScreen(
     val _recomposeGuard = langVersion
     val hostUi by host.state.collectAsState()
     val colors = Palette.colors
+    var pinSheetRequest by remember { mutableStateOf<PinSheetRequest?>(null) }
 
     var currentFilter by remember(filter) {
         mutableStateOf(
@@ -2779,6 +2788,7 @@ fun HostSessionsScreen(
                     } else {
                         hostUi.projects.firstOrNull { it.path == session.projectPath }
                     }
+                    val canPin = session.parentId == null && !session.isBotWork && !session.isBotMain
                     KettuCard(
                         modifier = Modifier.fillMaxWidth(),
                         padding = PaddingValues(0.dp),
@@ -2788,13 +2798,66 @@ fun HostSessionsScreen(
                             projectName = matchedProject?.name,
                             projectIcon = matchedProject?.icon,
                             onClick = { onNavigate(AppRoute.Session(SessionRef(host.id, session.id))) },
-                            onTogglePin = { host.togglePinSession(session.id, !session.isPinned) },
+                            onTogglePin = if (canPin) {
+                                {
+                                    val showComputerPlace = app.state.value.showsComputerPinPlace()
+                                    val spec = buildPinMenuSpec(
+                                        kind = if (session.scratch) PinTargetKind.SCRATCH_SESSION else PinTargetKind.SESSION,
+                                        isPinned = session.isPinned,
+                                        rawScope = session.pinScope,
+                                        showComputerPlace = showComputerPlace,
+                                        hostSupportsSidebarPins = hostUi.supportsSidebarPins,
+                                    )
+                                    val placesSpec = when (spec) {
+                                        is PinMenuSpec.Places -> spec
+                                        is PinMenuSpec.PlainToggle -> PinMenuSpec.Places(
+                                            options = listOf(PinPlaceOption(spec.targetPlace, selected = spec.isPinned, enabled = true)),
+                                            showUnpin = spec.isPinned,
+                                            currentPlace = if (spec.isPinned) spec.targetPlace else null,
+                                        )
+                                    }
+                                    pinSheetRequest = PinSheetRequest(
+                                        title = session.title?.takeIf { it.isNotBlank() } ?: KettuStrings.t("Untitled session"),
+                                        hostName = hostUi.name,
+                                        spec = placesSpec,
+                                        onPickPlace = { place ->
+                                            PinActionRunner.pinSession(
+                                                app = app,
+                                                host = host,
+                                                sessionId = session.id,
+                                                place = place,
+                                                showComputerPlace = showComputerPlace,
+                                                alwaysShowToast = true,
+                                            )
+                                        },
+                                        onUnpin = {
+                                            PinActionRunner.pinSession(
+                                                app = app,
+                                                host = host,
+                                                sessionId = session.id,
+                                                place = null,
+                                                showComputerPlace = showComputerPlace,
+                                                alwaysShowToast = true,
+                                            )
+                                        },
+                                    )
+                                }
+                            } else {
+                                null
+                            },
                             onArchive = { host.archiveSession(session.id) },
                         )
                     }
                 }
             }
         }
+    }
+
+    pinSheetRequest?.let { request ->
+        PinPlacesBottomSheet(
+            request = request,
+            onDismiss = { pinSheetRequest = null },
+        )
     }
 }
 
@@ -2883,9 +2946,9 @@ private fun HostSessionRow(
                 contentAlignment = Alignment.Center,
             ) {
                 KettuIconView(
-                    icon = if (session.isPinned) KettuIcon.Unpin else KettuIcon.Pin,
+                    icon = KettuIcon.Pin,
                     size = 15.dp,
-                    tint = colors.ink3,
+                    tint = if (session.isPinned) colors.usageOrange else colors.ink3,
                 )
             }
         }

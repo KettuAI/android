@@ -19,7 +19,6 @@ import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.ui.composer.compactModeLabel
 import sh.kettu.android.ui.composer.formatModelAccessibilityLabel
 import sh.kettu.android.ui.composer.isFullAccessMode
-import sh.kettu.android.ui.composer.splitModelChoice
 import sh.kettu.kit.client.setSessionProvider
 import sh.kettu.kit.core.HostRpcException
 import sh.kettu.kit.model.ActiveSpeed
@@ -36,6 +35,7 @@ import sh.kettu.kit.model.activeSpeed
 import sh.kettu.kit.model.applyConfigOptionPick
 import sh.kettu.kit.model.harnessOf
 import sh.kettu.kit.model.mergedWithKettu
+import sh.kettu.kit.model.modelName
 import sh.kettu.kit.model.onOwnAccount
 import sh.kettu.kit.model.orderStartOptionIds
 import sh.kettu.kit.model.resolveCrossSpeedPick
@@ -61,7 +61,8 @@ internal fun newSessionStartKey(
  *   update immediately after model switches and host model-list refreshes.
  * - Falls back to cached [agentOptions] (`startConfig`) before the prepared session responds or
  *   when offline / talking to an older host without `sessions.prepare`.
- * - While [provider] serves the model, the level is the one its model offers, at the value picked;
+ * - While [provider] serves the model, the levels are the ones the prepared session reported on it, or
+ *   until it has, the ones the provider's model offers, at the value picked;
  *   back on the agent's own account, the models have the agent's own names.
  */
 internal fun resolveNewSessionOptions(
@@ -98,6 +99,7 @@ internal fun resolveNewSessionOptions(
         record = providers.firstOrNull { it.id == provider?.providerId },
         levels = known?.levels,
         picks = picks,
+        reportedOn = prepared?.provider.takeIf { liveConfig != null },
     )
 }
 
@@ -254,7 +256,7 @@ internal fun resolveNewSessionComposerPills(
         val modelName = modelOption?.let { opt ->
             val curVal = (opt.value as? ConfigValue.Text)?.value
             val choice = opt.choices?.firstOrNull { it.value == curVal }
-            if (choice != null) splitModelChoice(choice).first else opt.valueName
+            choice?.modelName?.short ?: opt.valueName
         }?.takeIf { it.isNotBlank() }
             ?: agentName?.takeIf { it.isNotBlank() }
             ?: agentId?.takeIf { it.isNotBlank() }

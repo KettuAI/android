@@ -25,6 +25,7 @@ import sh.kettu.kit.model.ModelJson
 import sh.kettu.kit.model.NewWorktree
 import sh.kettu.kit.model.OlderPage
 import sh.kettu.kit.model.OpenRequests
+import sh.kettu.kit.model.PinScope
 import sh.kettu.kit.model.Project
 import sh.kettu.kit.model.ProjectMcpEntry
 import sh.kettu.kit.model.QuestionAnswer
@@ -368,10 +369,30 @@ class HostClient(
         })
     }
 
-    suspend fun pin(sessionId: String, pinned: Boolean) {
+    /**
+     * Pins or unpins a session (`sessions.pin`).
+     * Without [sidebarPins], `"sidebar"` is never sent and scratch sessions cannot use `"project"`.
+     */
+    suspend fun pin(
+        sessionId: String,
+        pinned: Boolean,
+        scope: PinScope? = null,
+        sidebarPins: Boolean = true,
+        scratch: Boolean = false,
+    ) {
+        if (pinned && !sidebarPins) {
+            if (scope == PinScope.SIDEBAR) {
+                throw HostRpcException("unsupported", "Host does not support global sidebar pins")
+            }
+            if (scope == PinScope.PROJECT && scratch) {
+                throw HostRpcException("unsupported", "Host does not support pinning No project sessions in place")
+            }
+        }
+        val wireScope = if (pinned) scope else null
         send("sessions.pin", buildJsonObject {
             put("sessionId", sessionId)
             put("pinned", pinned)
+            if (wireScope != null) put("scope", wireScope.rawValue)
         })
     }
 

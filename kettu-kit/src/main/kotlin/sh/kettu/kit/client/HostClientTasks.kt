@@ -8,9 +8,11 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.put
+import sh.kettu.kit.core.HostRpcException
 import sh.kettu.kit.core.str
 import sh.kettu.kit.model.ConfigValue
 import sh.kettu.kit.model.ModelJson
+import sh.kettu.kit.model.PinScope
 import sh.kettu.kit.model.Routine
 import sh.kettu.kit.model.RoutineChange
 import sh.kettu.kit.model.RoutineChangeEntry
@@ -129,15 +131,25 @@ suspend fun HostClient.updateTask(
     taskId: String,
     title: String? = null,
     pinned: Boolean? = null,
+    pinScope: PinScope? = null,
+    sidebarPins: Boolean = true,
     archived: Boolean? = null,
     unread: Boolean? = null,
-): TaskView = call("tasks.update", buildJsonObject {
-    put("taskId", taskId)
-    if (title != null) put("title", title)
-    if (pinned != null) put("pinned", pinned)
-    if (archived != null) put("archived", archived)
-    if (unread != null) put("unread", unread)
-})
+): TaskView {
+    if (pinScope != null && !sidebarPins) {
+        throw HostRpcException("unsupported", "Host does not support task pinScope")
+    }
+    // Wire contract: pinScope is sent only together with pinned: true and only with sidebarPins.
+    val wirePinScope = if (pinned == true && sidebarPins) pinScope else null
+    return call("tasks.update", buildJsonObject {
+        put("taskId", taskId)
+        if (title != null) put("title", title)
+        if (pinned != null) put("pinned", pinned)
+        if (wirePinScope != null) put("pinScope", wirePinScope.rawValue)
+        if (archived != null) put("archived", archived)
+        if (unread != null) put("unread", unread)
+    })
+}
 
 suspend fun HostClient.saveTaskWorkflow(taskId: String): WorkflowEntry =
     call("tasks.saveWorkflow", buildJsonObject { put("taskId", taskId) })

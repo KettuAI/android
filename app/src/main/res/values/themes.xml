@@ -76,4 +76,20 @@
     <style name="Theme.Kettu.Splash.OrigamiRose">
         <item name="windowSplashScreenAnimatedIcon">@drawable/splash_icon_origami_rose</item>
     </style>
+
+    <style name="Theme.Kettu.Splash.CurledWarm">
+        <item name="windowSplashScreenAnimatedIcon">@drawable/splash_icon_curled_warm</item>
+    </style>
+
+    <style name="Theme.Kettu.Splash.CurledNight">
+        <item name="windowSplashScreenAnimatedIcon">@drawable/splash_icon_curled_night</item>
+    </style>
+
+    <style name="Theme.Kettu.Splash.CurledSnow">
+        <item name="windowSplashScreenAnimatedIcon">@drawable/splash_icon_curled_snow</item>
+    </style>
+
+    <style name="Theme.Kettu.Splash.CurledInk">
+        <item name="windowSplashScreenAnimatedIcon">@drawable/splash_icon_curled_ink</item>
+    </style>
 </resources>

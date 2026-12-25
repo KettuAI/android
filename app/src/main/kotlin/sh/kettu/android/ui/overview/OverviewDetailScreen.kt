@@ -550,7 +550,12 @@ fun OverviewDetailScreen(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
-                                        KettuIconView(icon = KettuIcon.Subagent, size = 16.dp, tint = colors.iconInk)
+                                        AgentMark(
+                                            agentId = sub.agentId,
+                                            size = 16.dp,
+                                            color = node.hostState.agentColor(sub.agentId),
+                                            dotRingColor = colors.subtle,
+                                        )
                                         Text(
                                             text = sub.displayTitle,
                                             style = KettuType.facts,

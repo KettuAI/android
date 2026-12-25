@@ -171,6 +171,7 @@ import sh.kettu.android.ui.main.TabletSidebarToggleButton
 import sh.kettu.android.ui.hosts.OwnRelayDiscoverySetupSheet
 import sh.kettu.android.ui.hosts.formatOwnRelayDiscoverySummary
 import sh.kettu.android.ui.hosts.routePillColors
+import sh.kettu.android.ui.usage.planPoolSubject
 import sh.kettu.kit.account.AccountClient
 import sh.kettu.kit.account.AccountStatus
 import sh.kettu.kit.account.SignInFailure
@@ -331,6 +332,10 @@ internal fun KettuAppIcon.localizedLabel(): String = if (KettuStrings.isChinese(
         KettuAppIcon.OrigamiSage -> "折纸松青"
         KettuAppIcon.OrigamiIndigo -> "折纸靛蓝"
         KettuAppIcon.OrigamiRose -> "折纸玫红"
+        KettuAppIcon.CurledWarm -> "卷尾暖橙"
+        KettuAppIcon.CurledNight -> "卷尾夜橙"
+        KettuAppIcon.CurledSnow -> "卷尾白狐"
+        KettuAppIcon.CurledInk -> "卷尾墨狐"
     }
 } else {
     label
@@ -1384,26 +1389,28 @@ fun YouScreen(
                         SettingsItemRow(
                             title = KettuStrings.t("Usage"),
                             icon = KettuIcon.Usage,
-                            trailing = fullestLimit?.let { info ->
+                            trailing = fullestLimit.takeIf { it.isNotEmpty() }?.let { pools ->
                                 {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
-                                        ConcentricLimitRings(
-                                            ratios = listOf(info.ratio),
-                                            size = 16.dp,
-                                            strokeWidth = 2.4.dp,
-                                            showRemaining = info.showRemaining,
-                                        )
-                                        Text(
-                                            text = info.label,
-                                            style = KettuType.facts,
-                                            color = colors.ink2,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f, fill = false),
-                                        )
+                                        pools.forEach { info ->
+                                            ConcentricLimitRings(
+                                                ratios = listOf(info.ratio),
+                                                size = 16.dp,
+                                                strokeWidth = 2.4.dp,
+                                                showRemaining = info.showRemaining,
+                                            )
+                                            Text(
+                                                text = info.label,
+                                                style = KettuType.facts,
+                                                color = colors.ink2,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false),
+                                            )
+                                        }
                                     }
                                 }
                             },
@@ -1740,26 +1747,13 @@ private fun YouSignedInAccountCard(
                 size = 54.dp,
             )
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        text = account.profile.displayName,
-                        style = KettuType.navTitle.copy(fontSize = 18.sp),
-                        color = colors.ink,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    account.plan?.let { plan ->
-                        KettuTag(
-                            text = plan.name,
-                            color = colors.primaryInk,
-                            background = colors.primaryBg,
-                        )
-                    }
-                }
+                Text(
+                    text = account.profile.displayName,
+                    style = KettuType.navTitle.copy(fontSize = 18.sp),
+                    color = colors.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
                 if (account.profile.name != null) {
                     Text(
                         text = account.profile.email,
@@ -1991,33 +1985,35 @@ internal data class FullestLimitInfo(
 )
 
 /**
- * 复用 `kettu-kit` 共享的限额汇总函数计算设置页「用量」行尾预览：
- * 与用量详情页共用 `hostFilter`、`listedAgents()`、`PlanReadings`、供应商限额及 `cardWindows(nowMs)` 过期归零逻辑。
+ * The preview at the end of the Usage row, by the same rule as the Overview: one entry for the
+ * plan closest to its limit, or one for each of its independent pools.
  */
 internal fun pickFullestPlanLimit(
     hosts: List<HostPlanSnapshot>,
     displayMode: PlanLimitDisplayMode = PlanLimitDisplayMode.USED,
     nowMs: Double = System.currentTimeMillis().toDouble(),
     hostFilter: String? = null,
-): FullestLimitInfo? {
+): List<FullestLimitInfo> {
     val fullest = pickKitFullestPlanLimit(
         hosts = hosts,
         nowMs = nowMs,
         hostFilter = hostFilter,
-    ) ?: return null
-    val window = fullest.window
-    val effectiveUsed = if (window.reached) 100 else window.percent.coerceIn(0, 100)
-    val shownInt = window.shownPercent(displayMode)
-    val label = if (displayMode == PlanLimitDisplayMode.LEFT) {
-        KettuStrings.tf("%lld%% left · %@", shownInt, fullest.label)
-    } else {
-        "$shownInt% · ${fullest.label}"
+    ) ?: return emptyList()
+    val pools = fullest.summary.pools
+    return pools.map { pool ->
+        val window = pool.window
+        // Two pools leave no room for the plan's name; theirs say more.
+        val name = pool.name?.takeIf { pools.size > 1 } ?: planPoolSubject(fullest.label, pool)
+        FullestLimitInfo(
+            ratio = (if (window.reached) 100 else window.percent.coerceIn(0, 100)) / 100f,
+            label = if (displayMode == PlanLimitDisplayMode.LEFT) {
+                KettuStrings.tf("%lld%% left · %@", window.shownPercent(displayMode), name)
+            } else {
+                "${window.formattedPercent(displayMode)} · $name"
+            },
+            showRemaining = displayMode.showsRemaining,
+        )
     }
-    return FullestLimitInfo(
-        ratio = effectiveUsed / 100f,
-        label = label,
-        showRemaining = displayMode.showsRemaining,
-    )
 }
 
 internal fun RunningSendMode.localizedLabel(): String = when (this) {
@@ -2409,53 +2405,37 @@ private fun AccountSettingsSubScreen(
                     }
                 }
 
-                // 套餐配额卡片
+                // 账号额度卡片：设备数与云端存储，不写套餐名
                 val plan = signedIn.plan
                 val usage = signedIn.usage
-                if (plan != null) {
+                if (plan != null && usage != null) {
                     item(key = "acct_plan") {
                         SettingsGroupSection(
-                            header = if (KettuStrings.isChinese()) "订阅方案" else "Plan",
-                            headerTrailing = {
-                                KettuTag(
-                                    text = plan.name,
-                                    color = colors.primaryInk,
-                                    background = colors.primaryBg,
-                                )
-                            },
                             footer = KettuStrings.t("Every app signed in to your account counts as a device, your computers included."),
                             contentPadding = PaddingValues(14.dp),
                         ) {
-                            if (usage != null) {
-                                val maxDevicesLabel = plan.maxDevices?.toString() ?: "∞"
-                                val devicesValue = if (KettuStrings.isChinese()) {
-                                    "${usage.devices} / $maxDevicesLabel"
-                                } else {
-                                    "${usage.devices} of $maxDevicesLabel"
-                                }
-                                val devicesFraction = plan.maxDevices?.let {
-                                    usage.devices.toFloat() / it.coerceAtLeast(1).toFloat()
-                                } ?: if (usage.devices > 0) 0.12f else 0f
-                                AccountLimitBarView(
-                                    title = KettuStrings.t("Devices"),
-                                    value = devicesValue,
-                                    fraction = devicesFraction,
-                                    large = true,
-                                )
-                                Spacer(Modifier.height(14.dp))
-                                AccountLimitBarView(
-                                    title = KettuStrings.t("Cloud storage"),
-                                    value = formatPlanStorage(usage.storageBytes, plan.storageBytes),
-                                    fraction = usage.storageBytes.toFloat() / plan.storageBytes.coerceAtLeast(1L).toFloat(),
-                                    large = true,
-                                )
+                            val maxDevicesLabel = plan.maxDevices?.toString() ?: "∞"
+                            val devicesValue = if (KettuStrings.isChinese()) {
+                                "${usage.devices} / $maxDevicesLabel"
                             } else {
-                                Text(
-                                    text = plan.name,
-                                    style = KettuType.rowTitle,
-                                    color = colors.ink,
-                                )
+                                "${usage.devices} of $maxDevicesLabel"
                             }
+                            val devicesFraction = plan.maxDevices?.let {
+                                usage.devices.toFloat() / it.coerceAtLeast(1).toFloat()
+                            } ?: if (usage.devices > 0) 0.12f else 0f
+                            AccountLimitBarView(
+                                title = KettuStrings.t("Devices"),
+                                value = devicesValue,
+                                fraction = devicesFraction,
+                                large = true,
+                            )
+                            Spacer(Modifier.height(14.dp))
+                            AccountLimitBarView(
+                                title = KettuStrings.t("Cloud storage"),
+                                value = formatPlanStorage(usage.storageBytes, plan.storageBytes),
+                                fraction = usage.storageBytes.toFloat() / plan.storageBytes.coerceAtLeast(1L).toFloat(),
+                                large = true,
+                            )
                         }
                     }
                 }
@@ -3079,11 +3059,6 @@ private fun OfficialRelayRegionPickerSheet(
                                     text = KettuStrings.t("Official Relay"),
                                     style = KettuType.facts.copy(fontWeight = FontWeight.SemiBold),
                                     color = colors.ink2,
-                                )
-                                KettuTag(
-                                    text = KettuStrings.t("Pro"),
-                                    color = colors.primaryInk,
-                                    background = colors.primaryBg,
                                 )
                             }
                             KettuCard(
@@ -4715,19 +4690,19 @@ private fun TextSizePreviewBubble(step: TextSizeStep) {
 }
 
 // ============================================================================
-// Sub-screen 5: AppIcon (Classic & Origami brand icon grids — all 15 icons)
+// Sub-screen 5: AppIcon (Classic, Origami & Curled Fox icon grids)
 // ============================================================================
 
-/** Exported metadata descriptor for all 15 selectable Classic + Origami launcher icons. */
+/** Exported metadata descriptor for every selectable launcher icon. */
 data class AppIconCatalogEntry(
     val icon: KettuAppIcon,
     val group: Group,
     val aliasClassName: String,
 ) {
-    enum class Group { Classic, Origami }
+    enum class Group { Classic, Origami, Curled }
 }
 
-/** Exported catalog exposing all 15 app icons (6 Classic + 9 Origami) matching hi-fi & iOS PR #222. */
+/** Exported catalog exposing every app icon by its set. */
 object KettuAppIconCatalog {
     val classic: List<AppIconCatalogEntry> = KettuAppIcon.classicEntries.map {
         AppIconCatalogEntry(icon = it, group = AppIconCatalogEntry.Group.Classic, aliasClassName = it.aliasName)
@@ -4735,7 +4710,10 @@ object KettuAppIconCatalog {
     val origami: List<AppIconCatalogEntry> = KettuAppIcon.origamiEntries.map {
         AppIconCatalogEntry(icon = it, group = AppIconCatalogEntry.Group.Origami, aliasClassName = it.aliasName)
     }
-    val all: List<AppIconCatalogEntry> = classic + origami
+    val curled: List<AppIconCatalogEntry> = KettuAppIcon.curledEntries.map {
+        AppIconCatalogEntry(icon = it, group = AppIconCatalogEntry.Group.Curled, aliasClassName = it.aliasName)
+    }
+    val all: List<AppIconCatalogEntry> = classic + origami + curled
 }
 
 @Composable
@@ -4766,6 +4744,18 @@ private fun AppIconSettingsSubScreen(
             item(key = "icon_grid_origami") {
                 SettingsGroupSection(
                     header = if (KettuStrings.isChinese()) "折纸" else "Origami",
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 18.dp),
+                ) {
+                    AppIconGrid(
+                        icons = KettuAppIcon.origamiEntries,
+                        selectedIcon = ui.appIcon,
+                        onSelect = { app.setAppIcon(it) },
+                    )
+                }
+            }
+            item(key = "icon_grid_curled") {
+                SettingsGroupSection(
+                    header = if (KettuStrings.isChinese()) "卷尾狐" else "Curled Fox",
                     footer = if (KettuStrings.isChinese()) {
                         "选中后会立即切换主屏幕与应用切换器中的 Kettu 图标。部分启动器可能需要几秒刷新桌面缓存。"
                     } else {
@@ -4774,9 +4764,10 @@ private fun AppIconSettingsSubScreen(
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 18.dp),
                 ) {
                     AppIconGrid(
-                        icons = KettuAppIcon.origamiEntries,
+                        icons = KettuAppIcon.curledEntries,
                         selectedIcon = ui.appIcon,
                         onSelect = { app.setAppIcon(it) },
+                        columns = 2,
                     )
                 }
             }
@@ -4788,8 +4779,9 @@ private fun AppIconGrid(
     icons: List<KettuAppIcon>,
     selectedIcon: KettuAppIcon,
     onSelect: (KettuAppIcon) -> Unit,
+    columns: Int = 3,
 ) {
-    val rows = icons.chunked(3)
+    val rows = icons.chunked(columns)
     Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
         rows.forEach { rowIcons ->
             Row(
@@ -4807,7 +4799,7 @@ private fun AppIconGrid(
                         modifier = Modifier.weight(1f),
                     )
                 }
-                repeat(3 - rowIcons.size) {
+                repeat(columns - rowIcons.size) {
                     Spacer(modifier = Modifier.weight(1f))
                 }
             }

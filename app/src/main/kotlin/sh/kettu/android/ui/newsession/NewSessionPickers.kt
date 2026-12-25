@@ -50,6 +50,7 @@ import kotlinx.coroutines.launch
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.HostUiState
 import sh.kettu.android.app.KettuStrings
+import sh.kettu.android.app.formatModelChoiceLabel
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.HostSystemIcon
 import sh.kettu.android.theme.KettuIcon
@@ -286,7 +287,12 @@ internal fun NewSessionProjectSheet(
     val recentProjects = remember(hostState.projects) {
         hostState.projects
             .filterNot { it.missing || it.archivedAt != null }
-            .sortedByDescending { it.lastOpenedAt }
+            .sortedWith(
+                compareByDescending<Project> { it.isPinnedGlobally }
+                    .thenByDescending { it.isPinned }
+                    .thenBy { it.pinnedAt ?: Double.MAX_VALUE }
+                    .thenByDescending { it.lastOpenedAt },
+            )
     }
     val trimmed = query.trim()
     val matching = remember(recentProjects, trimmed) {
@@ -829,7 +835,8 @@ internal fun NewSessionAgentSheet(
                             role.suggests.agent?.let { aid ->
                                 hostState.agents.firstOrNull { it.id == aid }?.name ?: aid
                             },
-                            role.suggests.model,
+                            role.suggests.agent?.let { hostState.formatModelChoiceLabel(it, role.suggests.model) }
+                                ?: role.suggests.model,
                             role.suggests.effort,
                         ).joinToString(" · ").takeIf { it.isNotEmpty() }
                         val originLabel = when (val orig = role.origin) {

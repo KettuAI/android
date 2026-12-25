@@ -66,6 +66,8 @@ import sh.kettu.android.app.AppModel
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.failureWords
+import sh.kettu.android.app.formatModelChoiceLabel
+import sh.kettu.android.app.selectableModels
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.HostSystemIcon
 import sh.kettu.android.theme.KettuIcon
@@ -1129,7 +1131,7 @@ private fun BotHarnessModelPickerSheet(
 
     val activeOfficialDisabled = hostState.isOfficialDisabled(activeAgentId)
     val modelChoices = remember(hostState.agentOptions, hostState.providers, hostState.agentProviders, activeAgentId) {
-        hostState.selectableModelChoices(activeAgentId)
+        hostState.selectableModels(activeAgentId)
     }
 
     ModalBottomSheet(
@@ -1215,7 +1217,7 @@ private fun BotHarnessModelPickerSheet(
                                     )
                                 }
                                 val isChosenAgent = activeAgentId == agent.id
-                                val hasModels = hostState.selectableModelChoices(agent.id).isNotEmpty() ||
+                                val hasModels = hostState.selectableModels(agent.id).isNotEmpty() ||
                                     hostState.isOfficialDisabled(agent.id)
                                 Row(
                                     modifier = Modifier
@@ -1300,7 +1302,7 @@ private fun BotHarnessModelPickerSheet(
                                     )
                                     ModelChoiceRow(
                                         label = choice.name,
-                                        subtitle = choice.description,
+                                        subtitle = choice.line,
                                         selected = activeAgentId == selectedAgentId && selectedModel == choice.value,
                                         onClick = { onSelect(activeAgentId, choice.value) },
                                     )

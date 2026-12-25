@@ -77,6 +77,7 @@ import sh.kettu.kit.client.createBotWebhook
 import sh.kettu.kit.client.deleteBot
 import sh.kettu.kit.client.deleteBotChat
 import sh.kettu.kit.client.detachBotSession
+import sh.kettu.kit.client.botGroups as rpcBotGroups
 import sh.kettu.kit.client.disconnectBotChannel
 import sh.kettu.kit.client.dismissIdleBots
 import sh.kettu.kit.client.dismissUpdate
@@ -119,6 +120,8 @@ import sh.kettu.kit.client.issue
 import sh.kettu.kit.client.kettuCommands
 import sh.kettu.kit.client.moveProject as rpcMoveProject
 import sh.kettu.kit.client.noProject as rpcNoProject
+import sh.kettu.kit.client.pinBot as rpcPinBot
+import sh.kettu.kit.client.pinProject as rpcPinProject
 import sh.kettu.kit.client.pluginRefs
 import sh.kettu.kit.client.removeProject as rpcRemoveProject
 import sh.kettu.kit.client.updateRoutine as rpcUpdateRoutine
@@ -151,11 +154,14 @@ import sh.kettu.kit.model.AgentOptions
 import sh.kettu.kit.model.AgentProviderRouting
 import sh.kettu.kit.model.AgentProvidersConfig
 import sh.kettu.kit.model.AgentStatus
+import sh.kettu.kit.model.BotGroupsState
+import sh.kettu.kit.model.BotPin
+import sh.kettu.kit.model.CachedLists
 import sh.kettu.kit.model.ConfigOption
 import sh.kettu.kit.model.ConfigValue
 import sh.kettu.kit.model.HostModelProvider
-import sh.kettu.kit.model.ProviderModel
-import sh.kettu.kit.model.ProviderModelSource
+import sh.kettu.kit.model.PinScope
+import sh.kettu.kit.model.PinSnapshot
 import sh.kettu.kit.model.ProviderProtocol
 import sh.kettu.kit.model.SessionProviderView
 import sh.kettu.kit.model.BotAvatar
@@ -192,6 +198,7 @@ import sh.kettu.kit.model.BotWorkspaceFileContent
 import sh.kettu.kit.model.BotWorkspaceList
 import sh.kettu.kit.model.ManagedSshServer
 import sh.kettu.kit.model.SshAccessLease
+import sh.kettu.kit.model.SubagentIndex
 import sh.kettu.kit.model.CachedThread
 import sh.kettu.kit.model.DeviceCache
 import sh.kettu.kit.model.DraftStore
@@ -337,6 +344,8 @@ data class HostUiState(
     val bots: List<BotView> = emptyList(),
     val botRequests: List<BotRequest> = emptyList(),
     val botChannels: List<BotChannelView> = emptyList(),
+    /** Host-persisted Bot pins from `bots.groups` and `bot.groupsChanged`. */
+    val botPins: Map<String, BotPin> = emptyMap(),
     val botTargets: List<BotHostTarget> = emptyList(),
     val sshServers: List<ManagedSshServer> = emptyList(),
     /** 主机当前活跃的托管 SSH 会话访问租约列表（来自 `ssh.listLeases` / `ssh.leases` 事件）。 */
@@ -370,9 +379,17 @@ data class HostUiState(
     val loaded: Boolean = false,
     val actionError: String? = null,
 ) {
-    /** One of this computer's times by this phone's clock, for counting how long ago it was. */
+    /** One of this computer's times by this phone's clock, for counting how long ago it was or to it. */
     fun phoneTime(hostTimeMs: Double): Double =
         if (hostTimeMs > 0.0) hostTimeMs + clockOffsetMs else hostTimeMs
+
+    /** Now by this computer's clock, to compare with a time it sent. */
+    fun hostNow(phoneNowMs: Long = System.currentTimeMillis()): Double =
+        (phoneNowMs - clockOffsetMs).toDouble()
+
+    /** True when this computer advertises `NoProject.sidebarPins` (supports global pins and `bots.pin`). */
+    val supportsSidebarPins: Boolean
+        get() = noProject?.sidebarPins == true
 
     /** 当前活跃的托管 SSH 租约 ID 集合，供时间轴已授权条目的「撤销」按钮状态判断。 */
     val activeSshLeaseIds: Set<String>
@@ -497,70 +514,6 @@ data class HostUiState(
         picks = picks,
     )
 
-    /**
-     * Builds selectable model choices for config pickers (e.g. Bot settings): bound Model API
-     * models (encoded with `kettu-provider:...`) followed by official models unless `officialDisabled` is set.
-     */
-    fun selectableModelChoices(agentId: String): List<ConfigOption.Choice> = buildList {
-        for (bound in boundProviders(agentId)) {
-            val enabled = bound.provider.models.filter { it.enabled }
-            val candidates = (if (enabled.isNotEmpty()) enabled else bound.provider.models).toMutableList()
-            if (candidates.isEmpty() && bound.mainModel.isNotBlank()) {
-                candidates.add(
-                    ProviderModel(
-                        id = bound.mainModel,
-                        enabled = true,
-                        source = ProviderModelSource.CUSTOM,
-                    ),
-                )
-            }
-            for (entry in candidates) {
-                val encoded = AgentProviderRouting.encodeProviderModelChoice(bound.provider.id, entry.id)
-                val display = AgentProviderRouting.displayModelName(entry.id, entry.name)
-                add(
-                    ConfigOption.Choice(
-                        value = encoded,
-                        name = "$display · ${bound.provider.name}",
-                        description = bound.provider.name,
-                    ),
-                )
-            }
-        }
-        if (!isOfficialDisabled(agentId)) {
-            val official = agentOptions
-                .firstOrNull { it.agentId == agentId }
-                ?.config
-                ?.firstOrNull { it.category == ConfigOption.Category.MODEL && !it.isBoolean }
-                ?.choices
-                .orEmpty()
-            addAll(official)
-        }
-    }
-
-    /** Formats a stored model value (official id or `kettu-provider:...`) for display. */
-    fun formatModelChoiceLabel(agentId: String, rawValue: String?): String? {
-        val trimmed = rawValue?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        val decoded = AgentProviderRouting.decodeProviderModelChoice(trimmed)
-        if (decoded != null) {
-            val (providerId, modelId) = decoded
-            val prov = providers.firstOrNull { it.id == providerId }
-            val display = AgentProviderRouting.displayModelName(
-                modelId,
-                prov?.models?.firstOrNull { it.id == modelId }?.name,
-            )
-            val provName = prov?.name?.takeIf { it.isNotBlank() }
-            return if (provName != null) "$display · $provName" else display
-        }
-        return agentOptions
-            .firstOrNull { it.agentId == agentId }
-            ?.config
-            ?.firstOrNull { it.category == ConfigOption.Category.MODEL && !it.isBoolean }
-            ?.choices
-            ?.firstOrNull { it.value == trimmed }
-            ?.name
-            ?: trimmed
-    }
-
     /** True when the host refused this device because its Kettu desktop version must be updated. */
     val needsKettuUpdate: Boolean
         get() = closingReason == ClosingReason.UPDATE_HOST && linkVisual != HostLinkVisual.Online
@@ -682,6 +635,12 @@ data class HostUiState(
     private val sessionsById: Map<String, SessionSummary> by lazy(LazyThreadSafetyMode.PUBLICATION) {
         sessions.associateBy { it.id }
     }
+
+    /** The sub-agents of each session, for the count that is the same on every page. */
+    val subagents: SubagentIndex by lazy(LazyThreadSafetyMode.PUBLICATION) { SubagentIndex(sessions) }
+
+    /** The dot of an agent that was added more than once; null for any other. */
+    fun agentColor(agentId: String?): String? = agents.firstOrNull { it.id == agentId }?.color
 
     /** 按 ID 以 O(1) 查找当前快照内的会话摘要。 */
     fun session(sessionId: String): SessionSummary? = sessionsById[sessionId]
@@ -906,6 +865,13 @@ class HostModel(
     private val gitHubIssueCache = LinkedHashMap<String, IssueLookup>()
     private val sessionModels = LinkedHashMap<String, SessionModel>()
     private val botComposers = HashMap<String, BotComposerController>()
+    /** What the rows of sub-agents and sub-sessions show beyond the session list. */
+    val subagentReads = SubagentReads(
+        client = client,
+        scope = scope,
+        state = { _state.value },
+        openView = { sessionModels[it]?.state?.value?.sessionView },
+    )
     private val shownSessionIds = LinkedHashSet<String>()
     private var lastReportedShownIds: List<String>? = null
     private var isAppForeground = true
@@ -1705,6 +1671,7 @@ class HostModel(
                     is HostEventMessage.BotRemoved,
                     is HostEventMessage.BotRequestUpdated,
                     is HostEventMessage.BotChannelsChanged,
+                    is HostEventMessage.BotGroupsChanged,
                     -> listOf(ListDomain.BOTS)
                     is HostEventMessage.BotMemoryProposals,
                     is HostEventMessage.BotTargetsChanged,
@@ -2149,6 +2116,11 @@ class HostModel(
                 } else {
                     null
                 }
+                val botGroupsDeferred = if (ListDomain.BOTS in domains) {
+                    async { runCatching { client.rpcBotGroups() } }
+                } else {
+                    null
+                }
                 val providersDeferred = if (includeProviders) {
                     async { runCatching { client.listProviders() } }
                 } else {
@@ -2167,6 +2139,7 @@ class HostModel(
                     options = optionsDeferred?.await(),
                     tasks = tasksDeferred?.await(),
                     bots = botsDeferred?.await(),
+                    botGroups = botGroupsDeferred?.await(),
                     providers = providersDeferred?.await(),
                     agentProviders = agentProvidersDeferred?.await(),
                 )
@@ -2313,8 +2286,19 @@ class HostModel(
             }
         }
         if (ListDomain.BOTS in domainsToApply) {
+            var botsUpdated = false
             fetched.bots?.onSuccess {
                 hostCache.loadBots(it)
+                botsUpdated = true
+                anyCoreApplied = true
+                anyDataApplied = true
+            }
+            fetched.botGroups?.onSuccess {
+                hostCache.loadBotGroups(it)
+                botsUpdated = true
+                anyDataApplied = true
+            }
+            if (botsUpdated) {
                 if (endRevisions[ListDomain.BOTS.ordinal] != startRevisions[ListDomain.BOTS.ordinal]) {
                     for (event in recordedEvents[ListDomain.BOTS].orEmpty()) {
                         hostCache.apply(event)
@@ -2325,8 +2309,6 @@ class HostModel(
                         hostCache.clearBotUnread(botId)
                     }
                 }
-                anyCoreApplied = true
-                anyDataApplied = true
             }
         }
 
@@ -2560,6 +2542,7 @@ class HostModel(
         val options: Result<List<AgentOptions>>? = null,
         val tasks: Result<List<TaskSummary>>? = null,
         val bots: Result<BotList>? = null,
+        val botGroups: Result<BotGroupsState>? = null,
         val providers: Result<List<HostModelProvider>>? = null,
         val agentProviders: Result<Map<String, AgentProvidersConfig>>? = null,
     )
@@ -2653,6 +2636,7 @@ class HostModel(
                 bots = BotView.homeOrdered(hostCache.bots.values.toList()),
                 botRequests = hostCache.botRequests.values.sortedByDescending { req -> req.updatedAt },
                 botChannels = hostCache.botChannels,
+                botPins = hostCache.botPins,
                 botMemoryProposals = hostCache.botMemoryProposals,
                 projects = hostCache.projects,
                 noProject = hostCache.noProject,
@@ -2686,6 +2670,23 @@ class HostModel(
         val running = cur.sessions.firstOrNull { it.prepared == null && it.status.isRunning } ?: return
         if (!clockEpoch.compareAndSet(asked, cur.connectionEpoch)) return
         scope.launch { runCatching { client.snapshot(running.id, from = Int.MAX_VALUE) } }
+    }
+
+    /** Populates cached lists for a simulated offline demo computer (debug demo mode only). */
+    internal fun loadOfflineDemoLists(cached: CachedLists, lastOnlineAtMs: Long) {
+        refreshJob?.cancel()
+        refreshPending = false
+        hostCache.loadCached(cached)
+        publishCache()
+        _state.update {
+            it.copy(
+                linkVisual = HostLinkVisual.Offline,
+                reach = null,
+                reachLabel = KettuStrings.t("Offline"),
+                lastOnlineMs = lastOnlineAtMs,
+                disconnectedAtMs = lastOnlineAtMs,
+            )
+        }
     }
 
     /** Records a freshly prepared session summary immediately, before its push event arrives. */
@@ -2797,15 +2798,46 @@ class HostModel(
      * with the notification; Deny reads the request's own options first, since agents name them
      * differently. An answer that does not get through is said in a notification of its own.
      */
-    /** Sends an inline notification question reply or concise option choice to this computer. */
+    /**
+     * Sends an inline notification question reply or concise option choice to this computer. What
+     * was typed goes to [onTypedUnused] when it was not used, as it is nowhere else.
+     */
     fun answerQuestionFromNotification(
         sessionId: String,
         requestId: String,
         answer: QuestionAnswer,
         onAccepted: () -> Unit = {},
         onNotSent: (String) -> Unit = { words -> app?.notifications?.showAnswerNotSent(id, sessionId, words) },
+        onTypedUnused: (TypedAnswer) -> Unit = { app?.onTypedAnswerUnused(this, sessionId, requestId, it) },
     ): Boolean {
         val computerName = _state.value.name
+        val typed = answer.text
+        if (typed != null) {
+            fun unused(why: TypedAnswer.Unused) = onTypedUnused(TypedAnswer(typed, why, computerName))
+            var why = TypedAnswer.Unused.NOT_RECEIVED
+            val accepted = answers.send(
+                sessionId = sessionId,
+                requestId = requestId,
+                allows = false,
+                call = {
+                    try {
+                        it.respondToQuestions(sessionId, requestId, listOf(answer))
+                    } catch (e: Throwable) {
+                        if (PendingSend.mayHaveArrived(e)) why = TypedAnswer.Unused.MAY_HAVE_ARRIVED
+                        throw e
+                    }
+                },
+                onAccepted = onAccepted,
+                onFailed = { unused(why) },
+                onGone = { unused(TypedAnswer.Unused.GONE) },
+            )
+            if (!accepted) {
+                // Another answer is on its way; this one's notification has said all it has to.
+                onAccepted()
+                unused(why)
+            }
+            return accepted
+        }
         val didNotGet = {
             onNotSent(KettuStrings.tf("%@ didn't get your answer. Open the request to answer it.", computerName))
         }
@@ -3125,10 +3157,34 @@ class HostModel(
         return job
     }
 
-    fun archiveSession(sessionId: String, cascadeChildren: Boolean = true) {
+    fun archiveSession(
+        sessionId: String,
+        cascadeChildren: Boolean = true,
+        showUndoToast: Boolean = true,
+    ) {
+        val currentSummary = _state.value.sessions.firstOrNull { it.id == sessionId }
+        val restoreScope = if (currentSummary?.isPinned == true) {
+            currentSummary.pinScope ?: PinScope.GLOBAL
+        } else {
+            null
+        }
+        val restoreScratch = currentSummary?.scratch == true
         val at = System.currentTimeMillis().toDouble()
         hostCache.archiveNow(sessionId, subSessions = cascadeChildren, at = at)
         publishCache()
+        if (showUndoToast) {
+            app?.showToast(
+                message = KettuStrings.t("Session archived"),
+                actionLabel = KettuStrings.t("Undo"),
+                onAction = {
+                    unarchiveSession(
+                        sessionId = sessionId,
+                        restorePinScope = restoreScope,
+                        scratch = restoreScratch,
+                    )
+                },
+            )
+        }
         scope.launch {
             runCatching {
                 client.archive(sessionId, subSessions = cascadeChildren)
@@ -3137,11 +3193,6 @@ class HostModel(
                 publishCache()
                 persistLists()
                 refreshAll()
-                app?.showToast(
-                    message = KettuStrings.t("Session archived"),
-                    actionLabel = KettuStrings.t("Undo"),
-                    onAction = { unarchiveSession(sessionId) },
-                )
             }.onFailure {
                 hostCache.archiveSettled(sessionId, at = at, archived = false)
                 publishCache()
@@ -3150,10 +3201,31 @@ class HostModel(
         }
     }
 
-    fun unarchiveSession(sessionId: String) {
+    fun unarchiveSession(
+        sessionId: String,
+        restorePinScope: PinScope? = null,
+        scratch: Boolean = false,
+    ) {
         scope.launch {
             runCatching {
                 client.unarchive(sessionId)
+                if (restorePinScope != null) {
+                    val supportsSidebar = _state.value.supportsSidebarPins
+                    val safeScope = when {
+                        restorePinScope == PinScope.SIDEBAR && !supportsSidebar -> PinScope.GLOBAL
+                        restorePinScope == PinScope.PROJECT && scratch && !supportsSidebar -> PinScope.GLOBAL
+                        else -> restorePinScope
+                    }
+                    runCatching {
+                        client.pin(
+                            sessionId = sessionId,
+                            pinned = true,
+                            scope = safeScope,
+                            sidebarPins = supportsSidebar,
+                            scratch = scratch,
+                        )
+                    }
+                }
                 refreshAll()
             }.onFailure { reportActionError(it.message) }
         }
@@ -3337,18 +3409,103 @@ class HostModel(
     }
 
     fun togglePinTask(taskId: String, pinned: Boolean) {
-        scope.launch {
-            runCatching {
-                client.rpcUpdateTask(taskId = taskId, pinned = pinned)
-                refreshAll()
-            }.onFailure { reportActionError(it.message) }
-        }
+        pinTask(taskId, if (pinned) PinScope.GLOBAL else null)
     }
 
-    fun archiveTask(taskId: String, archived: Boolean = true) {
+    /**
+     * Pins [taskId] at [scope] (or unpins when [scope] is null).
+     * Applies optimistically and rolls back with an error notice if the host refuses.
+     * Without `sidebarPins`, never sends `pinScope` and refuses `"sidebar"` / `"project"`.
+     */
+    fun pinTask(taskId: String, scope: PinScope?): PinSnapshot? {
+        val stateNow = _state.value
+        val task = stateNow.tasks.firstOrNull { it.id == taskId }
+        val supportsSidebar = stateNow.supportsSidebarPins
+        if (scope != null && !supportsSidebar && scope != PinScope.GLOBAL) return null
+
+        val pinned = scope != null
+        val wireScope = if (pinned && supportsSidebar) scope else null
+        val nextAt = if (pinned) stateNow.hostNow() else null
+        val nextStoredScope = if (pinned) (wireScope ?: PinScope.GLOBAL) else null
+        val prev = hostCache.setTaskPin(taskId, pinnedAt = nextAt, pinScope = nextStoredScope)
+        if (prev != null) {
+            publishCache()
+        }
+        this.scope.launch {
+            runCatching {
+                client.rpcUpdateTask(
+                    taskId = taskId,
+                    pinned = pinned,
+                    pinScope = wireScope,
+                    sidebarPins = supportsSidebar,
+                )
+                persistLists()
+                refreshAll()
+            }.onFailure { err ->
+                if (prev != null) {
+                    hostCache.setTaskPin(taskId, pinnedAt = prev.pinnedAt, pinScope = prev.pinScope)
+                    publishCache()
+                }
+                reportActionError(err.message)
+            }
+        }
+        return prev ?: PinSnapshot(task?.pinnedAt, task?.pinScope)
+    }
+
+    fun archiveTask(
+        taskId: String,
+        archived: Boolean = true,
+        showUndoToast: Boolean = archived,
+    ) {
+        val at = if (archived) System.currentTimeMillis().toDouble() else null
+        val prev = hostCache.setTaskArchived(taskId, archivedAt = at, clearPin = archived)
+        val restoreScope = if (archived && prev?.second?.isPinned == true) {
+            prev.second.pinScope ?: PinScope.GLOBAL
+        } else {
+            null
+        }
+        if (prev != null) {
+            publishCache()
+        }
+        if (archived && showUndoToast) {
+            app?.showToast(
+                message = KettuStrings.t("Archived"),
+                actionLabel = KettuStrings.t("Undo"),
+                onAction = { unarchiveTask(taskId, restorePinScope = restoreScope) },
+            )
+        }
         scope.launch {
             runCatching {
                 client.rpcUpdateTask(taskId = taskId, archived = archived)
+                persistLists()
+                refreshAll()
+            }.onFailure { err ->
+                if (prev != null) {
+                    hostCache.setTaskArchived(taskId, archivedAt = prev.first, clearPin = false)
+                    hostCache.setTaskPin(taskId, pinnedAt = prev.second.pinnedAt, pinScope = prev.second.pinScope)
+                    publishCache()
+                }
+                reportActionError(err.message)
+            }
+        }
+    }
+
+    fun unarchiveTask(taskId: String, restorePinScope: PinScope? = null) {
+        scope.launch {
+            runCatching {
+                client.rpcUpdateTask(taskId = taskId, archived = false)
+                if (restorePinScope != null) {
+                    val supportsSidebar = _state.value.supportsSidebarPins
+                    val wireScope = if (supportsSidebar) restorePinScope else null
+                    runCatching {
+                        client.rpcUpdateTask(
+                            taskId = taskId,
+                            pinned = true,
+                            pinScope = wireScope,
+                            sidebarPins = supportsSidebar,
+                        )
+                    }
+                }
                 refreshAll()
             }.onFailure { reportActionError(it.message) }
         }
@@ -3409,12 +3566,160 @@ class HostModel(
     }
 
     fun togglePinSession(sessionId: String, pinned: Boolean) {
-        scope.launch {
-            runCatching {
-                client.pin(sessionId, pinned)
-                refreshAll()
-            }.onFailure { reportActionError(it.message) }
+        pinSession(sessionId, if (pinned) PinScope.GLOBAL else null)
+    }
+
+    /**
+     * Pins [sessionId] at [scope] (or unpins when [scope] is null).
+     * Applies optimistically and rolls back with an error notice if the host refuses.
+     * Without `sidebarPins`, never sends `"sidebar"` (or `"project"` for scratch sessions).
+     */
+    fun pinSession(sessionId: String, scope: PinScope?): PinSnapshot? {
+        val stateNow = _state.value
+        val summary = stateNow.sessions.firstOrNull { it.id == sessionId }
+        val supportsSidebar = stateNow.supportsSidebarPins
+        val isScratch = summary?.scratch == true
+        if (scope == PinScope.SIDEBAR && !supportsSidebar) return null
+        if (scope == PinScope.PROJECT && isScratch && !supportsSidebar) return null
+
+        val pinned = scope != null
+        val nextAt = if (pinned) stateNow.hostNow() else null
+        val prev = hostCache.setSessionPin(sessionId, pinnedAt = nextAt, pinScope = scope)
+        if (prev != null) {
+            publishCache()
         }
+        this.scope.launch {
+            runCatching {
+                client.pin(
+                    sessionId = sessionId,
+                    pinned = pinned,
+                    scope = scope,
+                    sidebarPins = supportsSidebar,
+                    scratch = isScratch,
+                )
+                persistLists()
+                refreshAll()
+            }.onFailure { err ->
+                if (prev != null) {
+                    hostCache.setSessionPin(sessionId, pinnedAt = prev.pinnedAt, pinScope = prev.pinScope)
+                    publishCache()
+                }
+                reportActionError(err.message)
+            }
+        }
+        return prev ?: PinSnapshot(summary?.pinnedAt, summary?.pinScope)
+    }
+
+    /**
+     * Pins a project (`path != null`) or No project (`path == null`) at [scope]
+     * (`PinScope.GLOBAL` or `PinScope.SIDEBAR`), or unpins when [scope] is null.
+     * Applies optimistically and rolls back with an error notice if the host refuses.
+     * Without `sidebarPins`, never sends `scope` and refuses `"sidebar"`.
+     */
+    fun pinProject(path: String?, scope: PinScope?): PinSnapshot? {
+        val stateNow = _state.value
+        val supportsSidebar = stateNow.supportsSidebarPins
+        if (scope == PinScope.PROJECT) return null
+        if (scope == PinScope.SIDEBAR && !supportsSidebar) return null
+
+        val pinned = scope != null
+        val wireScope = if (pinned && supportsSidebar) scope else null
+        val nextAt = if (pinned) stateNow.hostNow() else null
+        val nextStoredScope = if (pinned) (wireScope ?: PinScope.GLOBAL) else null
+        val prev = hostCache.setProjectPin(path, pinnedAt = nextAt, pinScope = nextStoredScope)
+        if (prev != null) {
+            publishCache()
+        }
+        this.scope.launch {
+            runCatching {
+                client.rpcPinProject(
+                    path = path,
+                    pinned = pinned,
+                    scope = wireScope,
+                    sidebarPins = supportsSidebar,
+                )
+                persistLists()
+                refreshAll()
+            }.onFailure { err ->
+                if (prev != null) {
+                    hostCache.setProjectPin(path, pinnedAt = prev.pinnedAt, pinScope = prev.pinScope)
+                    publishCache()
+                }
+                reportActionError(err.message)
+            }
+        }
+        return prev
+    }
+
+    /**
+     * Pins [botId] at [scope] (`PinScope.GLOBAL` or `PinScope.SIDEBAR`) or unpins when [scope] is null.
+     * - With `sidebarPins`: sends `bots.pin` optimistically (with rollback on failure) and drops
+     *   any legacy phone-only Bot pin mark.
+     * - Without `sidebarPins`: never calls `bots.pin`; rejects `"sidebar"` and stores computer-level
+     *   Bot pins in phone-local preferences as before.
+     */
+    fun pinBot(botId: String, scope: PinScope?): Pair<BotPin?, Boolean>? {
+        val stateNow = _state.value
+        val supportsSidebar = stateNow.supportsSidebarPins
+        if (scope == PinScope.PROJECT) return null
+        val prevHostPin = stateNow.botPins[botId]
+        val hadLocalPin = app?.isBotLocallyPinned(id, botId) == true
+
+        if (!supportsSidebar) {
+            if (scope == PinScope.SIDEBAR) return null
+            app?.setBotPinned(id, botId, pinned = scope != null)
+            return prevHostPin to hadLocalPin
+        }
+
+        val pinned = scope != null
+        val nextPin = if (pinned) {
+            BotPin(
+                pinnedAt = stateNow.hostNow(),
+                pinScope = if (scope == PinScope.SIDEBAR) PinScope.SIDEBAR else null,
+            )
+        } else {
+            null
+        }
+        hostCache.setBotPin(botId, nextPin)
+        publishCache()
+        if (hadLocalPin) {
+            app?.setBotPinned(id, botId, pinned = false)
+        }
+        this.scope.launch {
+            runCatching {
+                client.rpcPinBot(
+                    botId = botId,
+                    pinned = pinned,
+                    scope = scope,
+                    sidebarPins = true,
+                )
+                persistLists()
+                refreshAll()
+            }.onFailure { err ->
+                hostCache.setBotPin(botId, prevHostPin)
+                publishCache()
+                if (hadLocalPin) {
+                    app?.setBotPinned(id, botId, pinned = true)
+                }
+                reportActionError(err.message)
+            }
+        }
+        return prevHostPin to hadLocalPin
+    }
+
+    /** Restores a Bot's previous pin state after an Undo action. */
+    fun restoreBotPin(botId: String, previousHostPin: BotPin?, hadLocalPin: Boolean) {
+        val supportsSidebar = _state.value.supportsSidebarPins
+        if (!supportsSidebar) {
+            app?.setBotPinned(id, botId, pinned = hadLocalPin)
+            return
+        }
+        val restoreScope = when {
+            previousHostPin != null -> if (previousHostPin.isGlobal) PinScope.SIDEBAR else PinScope.GLOBAL
+            hadLocalPin -> PinScope.GLOBAL
+            else -> null
+        }
+        pinBot(botId, restoreScope)
     }
 
     fun markSessionUnread(sessionId: String, unread: Boolean) {

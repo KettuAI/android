@@ -80,6 +80,8 @@ import sh.kettu.kit.model.BotRequestStatus
 import sh.kettu.kit.model.BotSessionRef
 import sh.kettu.kit.model.BotStatus
 import sh.kettu.kit.model.BotView
+import sh.kettu.kit.model.PinMenuSpec
+import sh.kettu.kit.model.PinPlace
 import sh.kettu.kit.model.ProjectIcon
 import java.util.Locale
 import kotlin.math.abs
@@ -1171,8 +1173,10 @@ private fun BotSortChoiceItem(
 @Composable
 internal fun BotActionSheet(
     item: ScopedBotItem,
+    pinSpec: PinMenuSpec,
     onDismiss: () -> Unit,
-    onTogglePin: () -> Unit,
+    onOpenPinPlaces: () -> Unit,
+    onPinDirect: (PinPlace?) -> Unit,
     onOpenChat: () -> Unit,
     onOpenChannels: (() -> Unit)? = null,
     onEdit: (() -> Unit)? = null,
@@ -1231,15 +1235,31 @@ internal fun BotActionSheet(
 
             HorizontalDivider(thickness = 0.5.dp, color = colors.line)
 
-            BotSheetActionRow(
-                icon = if (item.isPinned) KettuIcon.Unpin else KettuIcon.Pin,
-                label = if (item.isPinned) KettuStrings.t("Unpin Bot") else KettuStrings.t("Pin Bot"),
-                iconTint = if (item.isPinned) colors.ink2 else colors.usageOrange,
-                onClick = {
-                    onTogglePin()
-                    onDismiss()
-                },
-            )
+            when (pinSpec) {
+                is PinMenuSpec.PlainToggle -> {
+                    BotSheetActionRow(
+                        icon = if (pinSpec.isPinned) KettuIcon.Unpin else KettuIcon.Pin,
+                        label = if (pinSpec.isPinned) KettuStrings.t("Unpin") else KettuStrings.t("Pin"),
+                        iconTint = if (pinSpec.isPinned) colors.ink2 else colors.usageOrange,
+                        onClick = {
+                            onDismiss()
+                            onPinDirect(if (pinSpec.isPinned) null else pinSpec.targetPlace)
+                        },
+                    )
+                }
+                is PinMenuSpec.Places -> {
+                    BotSheetActionRow(
+                        icon = KettuIcon.Pin,
+                        label = KettuStrings.t("Pin"),
+                        iconTint = if (item.isPinned) colors.usageOrange else colors.ink2,
+                        trailingIcon = KettuIcon.ChevronRight,
+                        onClick = {
+                            onDismiss()
+                            onOpenPinPlaces()
+                        },
+                    )
+                }
+            }
             BotSheetActionRow(
                 icon = KettuIcon.Chat,
                 label = KettuStrings.t("Open chat"),
@@ -1306,8 +1326,10 @@ private fun BotSheetActionRow(
     label: String,
     iconTint: Color = Palette.colors.ink2,
     textColor: Color = Palette.colors.ink,
+    trailingIcon: KettuIcon? = null,
     onClick: () -> Unit,
 ) {
+    val colors = Palette.colors
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1318,6 +1340,14 @@ private fun BotSheetActionRow(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         KettuIconView(icon = icon, size = 18.dp, tint = iconTint)
-        Text(text = label, style = KettuType.body, color = textColor)
+        Text(
+            text = label,
+            style = KettuType.body,
+            color = textColor,
+            modifier = Modifier.weight(1f),
+        )
+        if (trailingIcon != null) {
+            KettuIconView(icon = trailingIcon, size = 14.dp, tint = colors.faint)
+        }
     }
 }

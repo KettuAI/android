@@ -58,6 +58,7 @@ import sh.kettu.android.app.AppRoute
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.NewSessionTarget
+import sh.kettu.android.app.formatModelChoiceLabel
 import sh.kettu.android.app.runCatchingActive
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.KettuIcon
@@ -97,6 +98,7 @@ import sh.kettu.kit.model.WorkflowFile
 import sh.kettu.kit.model.WorkflowOrigin
 import sh.kettu.kit.model.WorkflowSource
 import sh.kettu.kit.model.WorkflowStep
+import sh.kettu.kit.model.modelWords
 import java.text.DateFormat
 import java.util.Date
 import java.util.Locale
@@ -576,7 +578,7 @@ fun WorkflowDetailScreen(
                                         val pin = entry.pins[step.id]
                                         val pinnedName = pin?.let { p ->
                                             val agName = hostUi.agents.firstOrNull { it.id == p.agentId }?.name ?: p.agentId
-                                            if (!p.model.isNullOrBlank()) "$agName · ${p.model}" else agName
+                                            modelWords(agName, hostUi.formatModelChoiceLabel(p.agentId, p.model))
                                         } ?: KettuStrings.t("Auto pick")
                                         Row(
                                             modifier = Modifier
