@@ -184,6 +184,101 @@ class ShareDraftStateTest {
     }
 
     @Test
+    fun `incoming share preserves EXTRA_SUBJECT for text, subject-only, file, and link shares without duplicating`(@TempDir tempDir: File) {
+        val textWithSubject = ShareIncomingPayload(
+            action = "android.intent.action.SEND",
+            subject = "Release Notes",
+            text = "Here are the highlights from v2.",
+            uriStrings = emptyList(),
+        )
+        assertNull(textWithSubject.linkPreview)
+        assertEquals("Release Notes\nHere are the highlights from v2.", textWithSubject.defaultNote)
+        assertEquals(
+            "Release Notes\nHere are the highlights from v2.",
+            buildSharedDraftText(textWithSubject.defaultNote, textWithSubject.linkPreview),
+        )
+
+        val duplicateInBody = ShareIncomingPayload(
+            action = "android.intent.action.SEND",
+            subject = "Release Notes",
+            text = "Release Notes\nHere are the highlights from v2.",
+            uriStrings = emptyList(),
+        )
+        assertEquals("Release Notes\nHere are the highlights from v2.", duplicateInBody.defaultNote)
+
+        val subjectOnly = ShareIncomingPayload(
+            action = "android.intent.action.SEND",
+            subject = "Quarterly roadmap",
+            text = "   ",
+            uriStrings = emptyList(),
+        )
+        assertNull(subjectOnly.linkPreview)
+        assertEquals("Quarterly roadmap", subjectOnly.defaultNote)
+        assertEquals(
+            "Quarterly roadmap",
+            buildSharedDraftText(subjectOnly.defaultNote, subjectOnly.linkPreview),
+        )
+
+        val subjectWithFiles = ShareIncomingPayload(
+            action = "android.intent.action.SEND",
+            subject = "Crash logs",
+            text = "",
+            uriStrings = listOf("content://example/logs.txt"),
+        )
+        assertEquals("Crash logs", subjectWithFiles.defaultNote)
+
+        val linkWithSubject = ShareIncomingPayload(
+            action = "android.intent.action.SEND",
+            subject = "Why streaks break at midnight",
+            text = "https://blog.example.com/streaks-midnight/",
+            uriStrings = emptyList(),
+        )
+        assertEquals("", linkWithSubject.defaultNote)
+        assertEquals(
+            "Why streaks break at midnight\nhttps://blog.example.com/streaks-midnight/",
+            buildSharedDraftText(linkWithSubject.defaultNote, linkWithSubject.linkPreview),
+        )
+
+        // Short uppercase subject is not falsely treated as contained in lowercase URL substrings.
+        val shortSubjectLink = ShareIncomingPayload(
+            action = "android.intent.action.SEND",
+            subject = "AI",
+            text = "https://example.com/email",
+            uriStrings = emptyList(),
+        )
+        assertEquals(
+            "AI\nhttps://example.com/email",
+            buildSharedDraftText(shortSubjectLink.defaultNote, shortSubjectLink.linkPreview),
+        )
+
+        // CRLF normalization, whole-string case-insensitive dedup, and leading newline/indentation handling.
+        assertEquals(
+            "Title\nSub\nBody",
+            combineSharedSubjectAndText("Title\r\nSub", "Title\nSub\nBody"),
+        )
+        assertEquals("hello world", combineSharedSubjectAndText("Hello World", "hello world"))
+        assertEquals("Title\nBody", combineSharedSubjectAndText("Title", "\n\nBody"))
+        assertEquals("Snippet\n    val x = 1", combineSharedSubjectAndText("Snippet", "    val x = 1"))
+
+        // Large subject + text follows existing inline/spill limits in ShareDraftPersistence.
+        val store = FakeSavedStateStore()
+        val spill = ShareNoteSpillStore(File(tempDir, "spill-subject"))
+        val persistence = ShareDraftPersistence(store, spill, maxInlineNoteChars = 64)
+        val longPayload = ShareIncomingPayload(
+            action = "android.intent.action.SEND",
+            subject = "Long report title",
+            text = "x".repeat(120),
+            uriStrings = emptyList(),
+        )
+        val initial = persistence.restoreOrInitialize(longPayload)
+        assertEquals("Long report title\n" + "x".repeat(120), initial.form.note)
+        assertNull(store.getString(ShareDraftPersistence.KEY_NOTE_INLINE))
+        val restored = ShareDraftPersistence(store, spill, maxInlineNoteChars = 64).restoreOrInitialize(longPayload)
+        assertTrue(restored.restoredFromSavedState)
+        assertEquals(initial.form.note, restored.form.note)
+    }
+
+    @Test
     fun `reconcileShareFormState preserves valid restored choices and falls back when session or computer disappears`() {
         val claude = AgentStatus(id = "claude-code", name = "Claude Code", state = "ready", isDefault = true)
         val codex = AgentStatus(id = "codex", name = "Codex", state = "ready")

@@ -22,7 +22,7 @@ internal data class ShareIncomingPayload(
         get() = extractSharedLinkPreview(text, subject)
 
     val defaultNote: String
-        get() = if (linkPreview != null) "" else text
+        get() = if (linkPreview != null) "" else combineSharedSubjectAndText(subject, text)
 
     val sharesFiles: Boolean
         get() = uriStrings.isNotEmpty()

@@ -192,12 +192,43 @@ class AppShortcutsAndFluidCloudTest {
         assertEquals("blog.example.com/streaks-midnight", preview.subtitle)
 
         assertEquals(
-            "Use this for the midnight case\nhttps://blog.example.com/streaks-midnight/",
+            "Use this for the midnight case\nWhy streaks break at midnight\nhttps://blog.example.com/streaks-midnight/",
             buildSharedDraftText("Use this for the midnight case", preview),
         )
         assertEquals(
-            "https://blog.example.com/streaks-midnight/",
+            "Why streaks break at midnight\nhttps://blog.example.com/streaks-midnight/",
             buildSharedDraftText("   ", preview),
+        )
+        assertEquals(
+            "Why streaks break at midnight — check this\nhttps://blog.example.com/streaks-midnight/",
+            buildSharedDraftText("Why streaks break at midnight — check this", preview),
+        )
+        assertEquals(
+            "Why streaks break at midnight\nSee https://blog.example.com/streaks-midnight/",
+            buildSharedDraftText("See https://blog.example.com/streaks-midnight/", preview),
+        )
+        val noSubjectPreview = extractSharedLinkPreview(
+            rawText = "https://blog.example.com/streaks-midnight/",
+            subject = "   ",
+        )
+        assertNotNull(noSubjectPreview)
+        assertEquals("blog.example.com", noSubjectPreview!!.title)
+        assertEquals(
+            "https://blog.example.com/streaks-midnight/",
+            buildSharedDraftText("   ", noSubjectPreview),
+        )
+        assertEquals(
+            "Use this for the midnight case\nhttps://blog.example.com/streaks-midnight/",
+            buildSharedDraftText("Use this for the midnight case", noSubjectPreview),
+        )
+        val urlAsSubjectPreview = extractSharedLinkPreview(
+            rawText = "https://blog.example.com/streaks-midnight/",
+            subject = "https://blog.example.com/streaks-midnight/",
+        )
+        assertNotNull(urlAsSubjectPreview)
+        assertEquals(
+            "https://blog.example.com/streaks-midnight/",
+            buildSharedDraftText("", urlAsSubjectPreview),
         )
         assertNull(extractSharedLinkPreview("Some plain note text", "Subject"))
         assertEquals(

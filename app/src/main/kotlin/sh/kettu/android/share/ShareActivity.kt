@@ -161,8 +161,13 @@ class ShareActivity : AppCompatActivity() {
     private fun extractSharePayload(intent: Intent?, uris: List<Uri>): ShareIncomingPayload =
         ShareIncomingPayload(
             action = intent?.action.orEmpty(),
-            subject = intent?.getStringExtra(Intent.EXTRA_SUBJECT)?.trim().orEmpty(),
-            text = intent?.getStringExtra(Intent.EXTRA_TEXT).orEmpty(),
+            subject = (intent?.getStringExtra(Intent.EXTRA_SUBJECT)
+                ?: intent?.getCharSequenceExtra(Intent.EXTRA_SUBJECT)?.toString())
+                ?.trim()
+                .orEmpty(),
+            text = (intent?.getStringExtra(Intent.EXTRA_TEXT)
+                ?: intent?.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString())
+                .orEmpty(),
             uriStrings = uris.map { it.toString() },
         )
 
@@ -452,6 +457,7 @@ internal data class SharedLinkPreview(
     val url: String,
     val title: String,
     val subtitle: String,
+    val subject: String = "",
 )
 
 /** Extracts a standalone HTTP(S) URL when another app shares a link. */
@@ -464,18 +470,50 @@ internal fun extractSharedLinkPreview(rawText: String, subject: String): SharedL
     val host = uri.host?.takeIf { it.isNotBlank() } ?: return null
     val path = uri.rawPath?.trimEnd('/').orEmpty()
     val subtitle = (host + path).ifBlank { trimmed }
-    val title = subject.trim().ifBlank { host }
-    return SharedLinkPreview(url = trimmed, title = title, subtitle = subtitle)
+    val cleanSubject = subject.trim()
+    val title = cleanSubject.ifBlank { host }
+    return SharedLinkPreview(
+        url = trimmed,
+        title = title,
+        subtitle = subtitle,
+        subject = cleanSubject,
+    )
 }
 
-/** Combines an optional user note with a shared link into the final session draft text. */
+/**
+ * Prepends [subject] on the first line before [text] when [subject] is non-blank and not already
+ * contained in [text]. Returns [subject] alone when [text] is blank.
+ */
+internal fun combineSharedSubjectAndText(subject: String, text: String): String {
+    val trimmedSubject = subject.trim()
+    if (trimmedSubject.isEmpty()) return text
+    if (text.isBlank()) return trimmedSubject
+    if (containsSharedSubject(haystack = text, subject = trimmedSubject)) return text
+    val body = text.trimStart('\r', '\n')
+    return if (body.isBlank()) trimmedSubject else "$trimmedSubject\n$body"
+}
+
+private fun containsSharedSubject(haystack: String, subject: String): Boolean {
+    if (subject.isEmpty()) return true
+    val normalizedHaystack = haystack.replace("\r\n", "\n").replace('\r', '\n')
+    val normalizedSubject = subject.replace("\r\n", "\n").replace('\r', '\n')
+    return normalizedHaystack.contains(normalizedSubject) ||
+        normalizedHaystack.trim().equals(normalizedSubject, ignoreCase = true)
+}
+
+/** Combines an optional user note with a shared link and its subject into the final session draft text. */
 internal fun buildSharedDraftText(note: String, sharedLink: SharedLinkPreview?): String {
     val trimmedNote = note.trim()
-    val url = sharedLink?.url ?: return trimmedNote
+    val link = sharedLink ?: return trimmedNote
+    val url = link.url
+    val trimmedSubject = link.subject.trim()
+    val includeSubject = trimmedSubject.isNotEmpty() &&
+        !containsSharedSubject(haystack = url, subject = trimmedSubject) &&
+        !containsSharedSubject(haystack = trimmedNote, subject = trimmedSubject)
     return when {
-        trimmedNote.isEmpty() -> url
-        trimmedNote.contains(url) -> trimmedNote
-        else -> "$trimmedNote\n$url"
+        trimmedNote.isEmpty() -> if (includeSubject) "$trimmedSubject\n$url" else url
+        trimmedNote.contains(url) -> if (includeSubject) "$trimmedSubject\n$trimmedNote" else trimmedNote
+        else -> if (includeSubject) "$trimmedNote\n$trimmedSubject\n$url" else "$trimmedNote\n$url"
     }
 }
 

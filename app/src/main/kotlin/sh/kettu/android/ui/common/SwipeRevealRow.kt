@@ -33,6 +33,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -55,6 +58,37 @@ data class SwipeRowAction(
     val contentColor: Color = Color.White,
     val onClick: () -> Unit,
 )
+
+/**
+ * Builds TalkBack custom accessibility actions mirroring a [SwipeRevealRow]'s leading and trailing
+ * swipe actions in their exact order, routing each invocation through [onInvoke].
+ */
+internal fun buildSwipeAccessibilityActions(
+    leadingActions: List<SwipeRowAction>,
+    trailingActions: List<SwipeRowAction>,
+    onInvoke: (SwipeRowAction) -> Unit,
+): List<CustomAccessibilityAction> = buildList(leadingActions.size + trailingActions.size) {
+    for (action in leadingActions) {
+        if (action.label.isNotBlank()) {
+            add(
+                CustomAccessibilityAction(action.label) {
+                    onInvoke(action)
+                    true
+                },
+            )
+        }
+    }
+    for (action in trailingActions) {
+        if (action.label.isNotBlank()) {
+            add(
+                CustomAccessibilityAction(action.label) {
+                    onInvoke(action)
+                    true
+                },
+            )
+        }
+    }
+}
 
 private val EmptySwipeClose: () -> Unit = {}
 
@@ -116,10 +150,27 @@ fun SwipeRevealRow(
             if (latestOpenedKey == itemKey) {
                 latestOnOpenedKeyChange(null)
             }
-            scope.launch {
-                offsetX.animateTo(0f, animationSpec = SwipeSettleSpring)
+            if (offsetX.value != 0f || offsetX.isRunning) {
+                scope.launch {
+                    offsetX.animateTo(0f, animationSpec = SwipeSettleSpring)
+                }
             }
         }
+    }
+
+    val invokeAction: (SwipeRowAction) -> Unit = remember(closeSelf) {
+        { action ->
+            closeSelf()
+            action.onClick()
+        }
+    }
+
+    val accessibilityActions = remember(leadingActions, trailingActions, invokeAction) {
+        buildSwipeAccessibilityActions(
+            leadingActions = leadingActions,
+            trailingActions = trailingActions,
+            onInvoke = invokeAction,
+        )
     }
 
     val dragState = rememberDraggableState { delta ->
@@ -185,10 +236,7 @@ fun SwipeRevealRow(
                     SwipeActionButton(
                         action = action,
                         width = actionWidth,
-                        onClick = {
-                            closeSelf()
-                            action.onClick()
-                        },
+                        onClick = { invokeAction(action) },
                     )
                 }
             }
@@ -206,10 +254,7 @@ fun SwipeRevealRow(
                     SwipeActionButton(
                         action = action,
                         width = actionWidth,
-                        onClick = {
-                            closeSelf()
-                            action.onClick()
-                        },
+                        onClick = { invokeAction(action) },
                     )
                 }
             }
@@ -222,6 +267,13 @@ fun SwipeRevealRow(
                 .fillMaxWidth()
                 .offset { IntOffset(offsetX.value.roundToInt(), 0) }
                 .background(activeBg)
+                .then(
+                    if (accessibilityActions.isNotEmpty()) {
+                        Modifier.semantics { customActions = accessibilityActions }
+                    } else {
+                        Modifier
+                    },
+                )
                 .draggable(
                     orientation = Orientation.Horizontal,
                     state = dragState,
