@@ -1016,6 +1016,7 @@
   "Direct to agent": "直连智能体",
   "Direct to agent bypasses Kettu's proxy. Secrets are passed at session start and calls/tool toggles are not filtered by Kettu.": "直连智能体会绕过 Kettu 代理。密钥会在会话启动时传入，调用记录和工具开关不会经过 Kettu 过滤。",
   "Direct, Official, or Self-Hosted Path Required": "需要直连、官方中继或自建中继",
+  "Directory": "目录",
   "disabled": "已禁用",
   "Disabled by built-in MCP tool group": "已随内置 MCP 工具分组关闭",
   "Discard unsaved changes?": "放弃未保存的更改？",
