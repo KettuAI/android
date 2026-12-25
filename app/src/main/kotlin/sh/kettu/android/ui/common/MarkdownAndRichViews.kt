@@ -130,9 +130,10 @@ import sh.kettu.kit.highlight.CodeLanguage
 import sh.kettu.kit.model.ThreadRefMark
 import sh.kettu.kit.model.isBareThreadRefLabel
 import sh.kettu.kit.terminal.ShellBlock
-import java.io.ByteArrayInputStream
 import java.io.File
+import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.roundToInt
@@ -873,6 +874,82 @@ internal fun toSafeInlineScriptJsonLiteral(value: String): String = buildString(
     append('"')
 }
 
+internal const val FULLSCREEN_SVG_SANDBOX_HOST = "kettu-svg-preview.local"
+internal const val FULLSCREEN_SVG_SANDBOX_URL = "https://$FULLSCREEN_SVG_SANDBOX_HOST/svg.html"
+
+internal const val FULLSCREEN_SVG_CSP =
+    "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; " +
+        "img-src data:; font-src data:; connect-src 'none'; frame-src 'none'; " +
+        "object-src 'none'; form-action 'none'; base-uri 'none'"
+
+/** Sandbox configuration policy for the full-screen math/Mermaid/SVG viewer. */
+internal data class FullScreenRenderWebViewPolicy(
+    val javaScriptEnabled: Boolean,
+    val allowFileAccess: Boolean,
+    val allowFileAccessFromFileURLs: Boolean,
+    val blockNetworkLoads: Boolean,
+    val domStorageEnabled: Boolean,
+)
+
+/** Interception decision for [RenderBundleWebView]. */
+internal enum class FullScreenRenderInterceptDecision {
+    SERVE_SVG_DOCUMENT,
+    PASS_THROUGH,
+    BLOCK,
+}
+
+/** Returns the sandbox settings profile for a full-screen render block of [kind]. */
+internal fun fullScreenRenderWebViewPolicy(kind: String): FullScreenRenderWebViewPolicy =
+    if (kind == "svg") {
+        FullScreenRenderWebViewPolicy(
+            javaScriptEnabled = false,
+            allowFileAccess = false,
+            allowFileAccessFromFileURLs = false,
+            blockNetworkLoads = true,
+            domStorageEnabled = false,
+        )
+    } else {
+        FullScreenRenderWebViewPolicy(
+            javaScriptEnabled = true,
+            allowFileAccess = true,
+            allowFileAccessFromFileURLs = true,
+            blockNetworkLoads = true,
+            domStorageEnabled = false,
+        )
+    }
+
+/** Classifies a request from [RenderBundleWebView] according to [kind]. */
+internal fun planFullScreenRenderIntercept(
+    kind: String,
+    scheme: String?,
+    host: String?,
+    port: Int,
+    encodedPath: String?,
+    rawUrl: String?,
+): FullScreenRenderInterceptDecision {
+    if (kind == "svg") {
+        val lowerScheme = scheme?.lowercase(Locale.ROOT)
+        if (
+            lowerScheme == "https" &&
+            host.equals(FULLSCREEN_SVG_SANDBOX_HOST, ignoreCase = true) &&
+            (port == -1 || port == 443) &&
+            encodedPath == "/svg.html"
+        ) {
+            return FullScreenRenderInterceptDecision.SERVE_SVG_DOCUMENT
+        }
+        return if (lowerScheme == "about" || lowerScheme == "data") {
+            FullScreenRenderInterceptDecision.PASS_THROUGH
+        } else {
+            FullScreenRenderInterceptDecision.BLOCK
+        }
+    }
+    return if (isAllowedRenderAssetUrl(rawUrl)) {
+        FullScreenRenderInterceptDecision.PASS_THROUGH
+    } else {
+        FullScreenRenderInterceptDecision.BLOCK
+    }
+}
+
 /** Builds sandboxed offline HTML for the full-screen math/Mermaid/SVG viewer with strict CSP. */
 internal fun buildFullScreenRenderHtml(
     kind: String,
@@ -897,19 +974,16 @@ internal fun buildFullScreenRenderHtml(
         "svg" -> """
             <!doctype html><html><head>
             <meta charset="utf-8"/>
-            <meta http-equiv="Content-Security-Policy" content="$csp"/>
-            <meta name="viewport" content="width=device-width,initial-scale=1"/>
-            <style>body{margin:0;padding:16px;display:flex;justify-content:center;align-items:center;min-height:100vh;box-sizing:border-box;background:$bgHex;}
-            img{max-width:100%;height:auto;display:block;}</style></head><body><div id="s"></div><script>
-            (function(){var raw=$safeSourceLiteral;var host=document.getElementById('s');
-            try{var svg=new DOMParser().parseFromString(raw,'text/html').querySelector('svg');
-            if(!svg){host.textContent=raw;return;}
-            if(!svg.getAttribute('xmlns'))svg.setAttribute('xmlns','http://www.w3.org/2000/svg');
-            var xml=new XMLSerializer().serializeToString(svg);
-            var img=document.createElement('img');
-            img.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(xml);
-            host.appendChild(img);}catch(e){host.textContent=raw;}})();
-            </script></body></html>
+            <meta http-equiv="Content-Security-Policy" content="$FULLSCREEN_SVG_CSP"/>
+            <meta http-equiv="x-dns-prefetch-control" content="off"/>
+            <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=5,user-scalable=yes"/>
+            <style>
+            html,body{margin:0;padding:0;width:100%;min-height:100vh;background:$bgHex;}
+            body{padding:16px;display:flex;justify-content:center;align-items:center;box-sizing:border-box;}
+            .svg-stage{width:100%;display:flex;justify-content:center;align-items:center;}
+            .svg-stage>svg{max-width:100%;height:auto;display:block;}
+            .svg-stage>svg:not([width]){width:100%;}
+            </style></head><body><div id="s" class="svg-stage">$source</div></body></html>
         """.trimIndent()
         "math" -> """
             <!doctype html><html><head>
@@ -2277,64 +2351,82 @@ private fun RenderBundleWebView(
     svgPaper: Boolean = false,
     zoomable: Boolean = false,
 ) {
+    val isSvg = kind == "svg"
+    val policy = remember(kind) { fullScreenRenderWebViewPolicy(kind) }
     val html = remember(kind, source, isDark, svgPaper) {
         buildFullScreenRenderHtml(kind = kind, source = source, isDark = isDark, svgPaper = svgPaper)
     }
+    val svgHtmlBytesRef = remember { AtomicReference(html.toByteArray(Charsets.UTF_8)) }
+    if (isSvg) {
+        svgHtmlBytesRef.set(html.toByteArray(Charsets.UTF_8))
+    }
 
-    var loadedHtml by remember { mutableStateOf<String?>(null) }
+    var loadedHtml by remember(isSvg) { mutableStateOf<String?>(null) }
 
-    AndroidView(
-        modifier = modifier,
-        factory = { ctx ->
-            ThreadScrollSafeWebView(ctx).apply {
-                allowVerticalScroll = zoomable
-                settings.javaScriptEnabled = true
-                settings.allowFileAccess = true
-                @Suppress("DEPRECATION")
-                settings.allowFileAccessFromFileURLs = true
-                @Suppress("DEPRECATION")
-                settings.allowUniversalAccessFromFileURLs = false
-                settings.allowContentAccess = false
-                settings.domStorageEnabled = false
-                settings.blockNetworkLoads = true
-                settings.javaScriptCanOpenWindowsAutomatically = false
-                settings.builtInZoomControls = zoomable
-                settings.displayZoomControls = false
-                settings.setSupportZoom(zoomable)
-                webViewClient = object : WebViewClient() {
-                    override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = true
+    key(isSvg) {
+        AndroidView(
+            modifier = modifier,
+            factory = { ctx ->
+                ThreadScrollSafeWebView(ctx).apply {
+                    allowVerticalScroll = zoomable
+                    settings.applyKettuSandboxDefaults(
+                        javaScriptEnabled = policy.javaScriptEnabled,
+                        domStorageEnabled = policy.domStorageEnabled,
+                        blockNetworkLoads = policy.blockNetworkLoads,
+                        allowFileAccess = policy.allowFileAccess,
+                        allowFileAccessFromFileURLs = policy.allowFileAccessFromFileURLs,
+                        supportZoom = zoomable,
+                        builtInZoomControls = zoomable,
+                    )
+                    webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = true
 
-                    override fun shouldInterceptRequest(
-                        view: WebView?,
-                        request: WebResourceRequest?,
-                    ): WebResourceResponse? {
-                        val url = request?.url?.toString()
-                        if (isAllowedRenderAssetUrl(url)) return null
-                        return WebResourceResponse(
-                            "text/plain",
-                            "utf-8",
-                            403,
-                            "Blocked",
-                            emptyMap(),
-                            ByteArrayInputStream(ByteArray(0)),
-                        )
+                        override fun shouldInterceptRequest(
+                            view: WebView?,
+                            request: WebResourceRequest?,
+                        ): WebResourceResponse? {
+                            val uri = request?.url
+                            return when (
+                                planFullScreenRenderIntercept(
+                                    kind = kind,
+                                    scheme = uri?.scheme,
+                                    host = uri?.host,
+                                    port = uri?.port ?: -1,
+                                    encodedPath = uri?.encodedPath,
+                                    rawUrl = uri?.toString(),
+                                )
+                            ) {
+                                FullScreenRenderInterceptDecision.SERVE_SVG_DOCUMENT ->
+                                    sandboxHtmlResponse(svgHtmlBytesRef.get(), FULLSCREEN_SVG_CSP)
+                                FullScreenRenderInterceptDecision.PASS_THROUGH -> null
+                                FullScreenRenderInterceptDecision.BLOCK -> sandboxForbiddenResponse()
+                            }
+                        }
+                    }
+                    loadedHtml = html
+                    if (isSvg) {
+                        loadUrl(FULLSCREEN_SVG_SANDBOX_URL)
+                    } else {
+                        loadDataWithBaseURL("file:///android_asset/render/", html, "text/html", "UTF-8", null)
                     }
                 }
-                loadedHtml = html
-                loadDataWithBaseURL("file:///android_asset/render/", html, "text/html", "UTF-8", null)
-            }
-        },
-        update = { web ->
-            if (loadedHtml != html) {
-                loadedHtml = html
-                web.loadDataWithBaseURL("file:///android_asset/render/", html, "text/html", "UTF-8", null)
-            }
-        },
-        onRelease = { web ->
-            web.stopLoading()
-            web.destroy()
-        },
-    )
+            },
+            update = { web ->
+                if (loadedHtml != html) {
+                    loadedHtml = html
+                    if (isSvg) {
+                        web.loadUrl(FULLSCREEN_SVG_SANDBOX_URL)
+                    } else {
+                        web.loadDataWithBaseURL("file:///android_asset/render/", html, "text/html", "UTF-8", null)
+                    }
+                }
+            },
+            onRelease = { web ->
+                web.stopLoading()
+                web.destroy()
+            },
+        )
+    }
 }
 
 /**

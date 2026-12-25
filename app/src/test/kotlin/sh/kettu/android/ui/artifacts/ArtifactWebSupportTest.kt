@@ -247,38 +247,104 @@ class ArtifactWebSupportTest {
     }
 
     @Test
-    fun interceptPlanHandlesMainDocumentAssetsFaviconAndBlockedSchemes() {
+    fun artifactSandboxHostIsDeterministicPerHostAndArtifactAndUsesFlatLocalTld() {
+        val hostA1 = artifactSandboxHost("host-1", "art_01AAA")
+        val hostA1Again = artifactSandboxHost("host-1", "art_01AAA")
+        val hostA2 = artifactSandboxHost("host-1", "art_01BBB")
+        val hostB1 = artifactSandboxHost("host-2", "art_01AAA")
+
+        // Deterministic per (hostId, artifactId) so reopening the same artifact retains its own DOM storage.
+        assertEquals(hostA1, hostA1Again)
+        // Distinct artifacts and distinct hosts always receive separate origins.
+        assertFalse(hostA1 == hostA2)
+        assertFalse(hostA1 == hostB1)
+        assertFalse(hostA2 == hostB1)
+
+        // Single-label `.local` TLD ensures artifacts do not share a registrable parent domain.
+        assertTrue(hostA1.matches(Regex("^kettu-art-[0-9a-f]{26}\\.local$")))
+        assertEquals(1, hostA1.count { it == '.' })
+        assertEquals(
+            "https://$hostA1/_kettu/v/2/index.html",
+            buildArtifactSandboxUrl("host-1", "art_01AAA", 2, "index.html"),
+        )
+    }
+
+    @Test
+    fun interceptPlanHandlesMainDocumentAssetsFaviconCdnAllowlistAndOriginIsolation() {
+        val ownHost = artifactSandboxHost("host-1", "art_01AAA")
+        val otherArtifactHost = artifactSandboxHost("host-1", "art_01BBB")
+
         assertEquals(
             ArtifactInterceptPlan.Forbidden,
-            planArtifactIntercept("file", "", "/etc/passwd", 1, "notes.html"),
+            planArtifactIntercept("file", "", "/etc/passwd", ownHost, 1, "notes.html"),
         )
         assertEquals(
             ArtifactInterceptPlan.Forbidden,
-            planArtifactIntercept("content", "media", "/1", 1, "notes.html"),
+            planArtifactIntercept("content", "media", "/1", ownHost, 1, "notes.html"),
         )
         assertEquals(
             ArtifactInterceptPlan.MainDocument,
-            planArtifactIntercept("https", ARTIFACT_SANDBOX_HOST, "/_kettu/v/1/notes.html", 1, "notes.html"),
+            planArtifactIntercept("https", ownHost, "/_kettu/v/1/notes.html", ownHost, 1, "notes.html"),
         )
         assertEquals(
             ArtifactInterceptPlan.StaticFile(1, "kit.css"),
-            planArtifactIntercept("https", ARTIFACT_SANDBOX_HOST, "/_kettu/v/1/kit.css", 1, "notes.html"),
+            planArtifactIntercept("https", ownHost, "/_kettu/v/1/kit.css", ownHost, 1, "notes.html"),
         )
         assertEquals(
             ArtifactInterceptPlan.StaticFile(1, "assets/icon name.svg"),
-            planArtifactIntercept("https", ARTIFACT_SANDBOX_HOST, "/_kettu/v/1/assets/icon%20name.svg", 1, "notes.html"),
+            planArtifactIntercept("https", ownHost, "/_kettu/v/1/assets/icon%20name.svg", ownHost, 1, "notes.html"),
         )
         assertEquals(
             ArtifactInterceptPlan.LocalEmpty(204, "No Content"),
-            planArtifactIntercept("https", ARTIFACT_SANDBOX_HOST, "/favicon.ico", 1, "notes.html"),
+            planArtifactIntercept("https", ownHost, "/favicon.ico", ownHost, 1, "notes.html"),
         )
         assertEquals(
             ArtifactInterceptPlan.LocalEmpty(404, "Not Found"),
-            planArtifactIntercept("https", ARTIFACT_SANDBOX_HOST, "/robots.txt", 1, "notes.html"),
+            planArtifactIntercept("https", ownHost, "/robots.txt", ownHost, 1, "notes.html"),
+        )
+        // Official allowlisted HTTPS CDNs and inline schemes pass through.
+        assertEquals(
+            ArtifactInterceptPlan.PassThrough,
+            planArtifactIntercept("https", "fonts.googleapis.com", "/css2", ownHost, 1, "notes.html"),
         )
         assertEquals(
             ArtifactInterceptPlan.PassThrough,
-            planArtifactIntercept("https", "fonts.googleapis.com", "/css2", 1, "notes.html"),
+            planArtifactIntercept("https", "cdn.jsdelivr.net", "/npm/chart.js", ownHost, 1, "notes.html"),
         )
+        assertEquals(
+            ArtifactInterceptPlan.PassThrough,
+            planArtifactIntercept("data", null, null, ownHost, 1, "notes.html"),
+        )
+        assertEquals(
+            ArtifactInterceptPlan.PassThrough,
+            planArtifactIntercept("blob", null, null, ownHost, 1, "notes.html"),
+        )
+        // Another artifact's origin, non-CDN hosts, cleartext HTTP, non-443 ports, and userinfo are blocked.
+        assertEquals(
+            ArtifactInterceptPlan.Forbidden,
+            planArtifactIntercept("https", otherArtifactHost, "/_kettu/v/1/index.html", ownHost, 1, "notes.html"),
+        )
+        assertEquals(
+            ArtifactInterceptPlan.Forbidden,
+            planArtifactIntercept("https", "example.com", "/pixel.png", ownHost, 1, "notes.html"),
+        )
+        assertEquals(
+            ArtifactInterceptPlan.Forbidden,
+            planArtifactIntercept("http", "fonts.googleapis.com", "/css2", ownHost, 1, "notes.html"),
+        )
+        assertEquals(
+            ArtifactInterceptPlan.Forbidden,
+            planArtifactIntercept("https", "fonts.googleapis.com", "/css2", ownHost, 1, "notes.html", port = 8443),
+        )
+        assertEquals(
+            ArtifactInterceptPlan.Forbidden,
+            planArtifactIntercept("https", "fonts.googleapis.com", "/css2", ownHost, 1, "notes.html", userInfo = "user:pass"),
+        )
+
+        assertTrue(isSameArtifactOriginUri("https", ownHost, -1, null, ownHost))
+        assertTrue(isSameArtifactOriginUri("https", ownHost, 443, "", ownHost))
+        assertFalse(isSameArtifactOriginUri("https", otherArtifactHost, -1, null, ownHost))
+        assertFalse(isSameArtifactOriginUri("https", ownHost, 8443, null, ownHost))
+        assertFalse(isSameArtifactOriginUri("http", ownHost, -1, null, ownHost))
     }
 }

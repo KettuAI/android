@@ -1,13 +1,19 @@
 package sh.kettu.android.ui.genui
 
 import android.annotation.SuppressLint
+import android.content.Context
 import android.graphics.Color as AndroidColor
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.ViewConfiguration
+import android.view.accessibility.AccessibilityNodeInfo
 import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
-import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -32,6 +38,13 @@ import sh.kettu.android.theme.LocalFontPreference
 import sh.kettu.android.theme.Palette
 import sh.kettu.android.theme.ThemeFontPreference
 import sh.kettu.android.theme.toCssFontFamily
+import sh.kettu.android.ui.common.DISABLE_WEBRTC_INLINE_SCRIPT
+import sh.kettu.android.ui.common.applyKettuSandboxDefaults
+import sh.kettu.android.ui.common.escapeJsonForInlineScript
+import sh.kettu.android.ui.common.injectSandboxedHtmlHead
+import sh.kettu.android.ui.common.isSafeInlinePreviewScheme
+import sh.kettu.android.ui.common.sandboxForbiddenResponse
+import sh.kettu.android.ui.common.sandboxHtmlResponse
 import sh.kettu.kit.core.KettuJson
 import sh.kettu.kit.core.obj
 import sh.kettu.kit.core.str
@@ -39,15 +52,226 @@ import sh.kettu.kit.model.GENUI_DEFAULT_HEIGHT_PX
 import sh.kettu.kit.model.GenUiState
 import sh.kettu.kit.model.decodeGenUiState
 import sh.kettu.kit.model.encodeGenUiState
-import java.io.ByteArrayInputStream
+import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 private const val SANDBOX_MIN_HEIGHT_DP = 160
 private const val SANDBOX_MAX_HEIGHT_DP = 560
+private const val GENUI_SANDBOX_HOST_PREFIX = "kettu-genui-"
+private const val GENUI_HEX_CHARS = "0123456789abcdef"
+
+/** Transient native user-activation window for GenUI HTML `submit()` and `dismiss()`. */
+internal const val GENUI_USER_GESTURE_WINDOW_MS: Long = 5_000L
+
+/** Strict offline Content-Security-Policy aligned with desktop `GENUI_SANDBOX_CSP`. */
+internal const val GENUI_SANDBOX_CSP: String =
+    "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; " +
+        "img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; " +
+        "base-uri 'none'; frame-src 'none'; object-src 'none'"
 
 private const val GENUI_CSP_META =
-    """<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'">"""
+    """<meta http-equiv="Content-Security-Policy" content="$GENUI_SANDBOX_CSP">"""
+
+/** Derives a per-card virtual HTTPS host (`kettu-genui-<26hex>.local`) for header-level CSP delivery. */
+internal fun buildGenUiSandboxHost(entryId: String): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+        .digest(entryId.toByteArray(StandardCharsets.UTF_8))
+    val hex = buildString(26) {
+        for (i in 0 until 13) {
+            val b = digest[i].toInt() and 0xFF
+            append(GENUI_HEX_CHARS[b ushr 4])
+            append(GENUI_HEX_CHARS[b and 0x0F])
+        }
+    }
+    return "$GENUI_SANDBOX_HOST_PREFIX$hex.local"
+}
+
+/** Builds the virtual HTTPS document root URL for a GenUI HTML card. */
+internal fun buildGenUiSandboxUrl(entryId: String): String =
+    "https://${buildGenUiSandboxHost(entryId)}/"
+
+/** Interception decision for [GenUiHtmlSandbox]. */
+internal enum class GenUiInterceptDecision {
+    SERVE_DOCUMENT,
+    PASS_THROUGH,
+    BLOCK,
+}
+
+/** Classifies a request from [GenUiHtmlSandbox], allowing only its root document and inline schemes. */
+internal fun planGenUiIntercept(
+    scheme: String?,
+    host: String?,
+    port: Int,
+    encodedPath: String?,
+    expectedHost: String,
+): GenUiInterceptDecision {
+    val lowerScheme = scheme?.lowercase(Locale.ROOT)
+    if (
+        lowerScheme == "https" &&
+        host.equals(expectedHost, ignoreCase = true) &&
+        (port == -1 || port == 443) &&
+        (encodedPath.isNullOrEmpty() || encodedPath == "/")
+    ) {
+        return GenUiInterceptDecision.SERVE_DOCUMENT
+    }
+    return if (isSafeInlinePreviewScheme(lowerScheme)) {
+        GenUiInterceptDecision.PASS_THROUGH
+    } else {
+        GenUiInterceptDecision.BLOCK
+    }
+}
+
+/**
+ * Tracks native Android user taps, confirm keys, and accessibility clicks on a GenUI WebView so
+ * `submit()` and `dismiss()` require genuine user interaction rather than script execution on load
+ * or scrolling past the card.
+ *
+ * Touch callbacks run on the main thread while [consumeIfActive] may be called from WebView's
+ * JavaBridge thread, so activation state is coordinated atomically via [AtomicLong].
+ */
+internal class GenUiUserGestureGate(
+    private val activationWindowMs: Long = GENUI_USER_GESTURE_WINDOW_MS,
+    private val nowMs: () -> Long = SystemClock::uptimeMillis,
+) {
+    private val lastActivationAtMs = AtomicLong(NO_ACTIVATION)
+    private var tapActive = false
+    private var tapDisqualified = false
+    private var downX = 0f
+    private var downY = 0f
+
+    fun onTouchDown(x: Float, y: Float) {
+        tapActive = true
+        tapDisqualified = false
+        downX = x
+        downY = y
+    }
+
+    fun onTouchMove(x: Float, y: Float, touchSlopPx: Float) {
+        if (!tapActive || tapDisqualified) return
+        if (hypot((x - downX).toDouble(), (y - downY).toDouble()) > touchSlopPx.coerceAtLeast(0f)) {
+            tapDisqualified = true
+        }
+    }
+
+    fun onPointerDown() {
+        // Multi-touch (e.g., pinch gesture) is not a button tap.
+        tapDisqualified = true
+    }
+
+    fun onTouchUp(x: Float, y: Float, touchSlopPx: Float) {
+        if (!tapActive) return
+        val withinSlop = !tapDisqualified &&
+            hypot((x - downX).toDouble(), (y - downY).toDouble()) <= touchSlopPx.coerceAtLeast(0f)
+        tapActive = false
+        tapDisqualified = false
+        if (withinSlop) {
+            recordExplicitActivation()
+        }
+    }
+
+    fun onTouchCancel() {
+        tapActive = false
+        tapDisqualified = false
+    }
+
+    /** Records an explicit non-touch user activation (hardware confirm key or accessibility click). */
+    fun recordExplicitActivation() {
+        lastActivationAtMs.set(nowMs())
+    }
+
+    /** Returns true if an unconsumed user activation is currently within the freshness window. */
+    fun isActive(): Boolean {
+        val ts = lastActivationAtMs.get()
+        if (ts == NO_ACTIVATION) return false
+        val elapsed = nowMs() - ts
+        return elapsed in 0..activationWindowMs
+    }
+
+    /**
+     * Atomically verifies and consumes a recent native user activation. Returns false if no user
+     * tap occurred, the activation expired, or it was already consumed by a previous submit/dismiss.
+     */
+    fun consumeIfActive(): Boolean {
+        while (true) {
+            val ts = lastActivationAtMs.get()
+            if (ts == NO_ACTIVATION) return false
+            val elapsed = nowMs() - ts
+            if (elapsed !in 0..activationWindowMs) {
+                lastActivationAtMs.compareAndSet(ts, NO_ACTIVATION)
+                return false
+            }
+            if (lastActivationAtMs.compareAndSet(ts, NO_ACTIVATION)) {
+                return true
+            }
+        }
+    }
+
+    /** Clears pending touch tracking and any prior activation (for example, on document reload). */
+    fun reset() {
+        tapActive = false
+        tapDisqualified = false
+        lastActivationAtMs.set(NO_ACTIVATION)
+    }
+
+    companion object {
+        private const val NO_ACTIVATION: Long = Long.MIN_VALUE
+    }
+}
+
+/**
+ * WebView subclass that records genuine native taps, keyboard confirm presses, and accessibility
+ * clicks in [gestureGate] without altering WebView touch or key handling.
+ */
+@SuppressLint("ViewConstructor")
+private class GenUiSandboxedWebView(
+    context: Context,
+    private val gestureGate: GenUiUserGestureGate,
+) : WebView(context) {
+    private val touchSlopPx: Float = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> gestureGate.onTouchDown(ev.x, ev.y)
+            MotionEvent.ACTION_MOVE -> gestureGate.onTouchMove(ev.x, ev.y, touchSlopPx)
+            MotionEvent.ACTION_POINTER_DOWN -> gestureGate.onPointerDown()
+            MotionEvent.ACTION_UP -> gestureGate.onTouchUp(ev.x, ev.y, touchSlopPx)
+            MotionEvent.ACTION_CANCEL -> gestureGate.onTouchCancel()
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (
+            event.action == KeyEvent.ACTION_UP &&
+            !event.isCanceled &&
+            event.keyCode in CONFIRM_KEY_CODES
+        ) {
+            gestureGate.recordExplicitActivation()
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun performAccessibilityAction(action: Int, arguments: Bundle?): Boolean {
+        if (action == AccessibilityNodeInfo.ACTION_CLICK) {
+            gestureGate.recordExplicitActivation()
+        }
+        return super.performAccessibilityAction(action, arguments)
+    }
+
+    companion object {
+        private val CONFIRM_KEY_CODES = setOf(
+            KeyEvent.KEYCODE_ENTER,
+            KeyEvent.KEYCODE_NUMPAD_ENTER,
+            KeyEvent.KEYCODE_SPACE,
+            KeyEvent.KEYCODE_DPAD_CENTER,
+        )
+    }
+}
 
 /** Parsed submission event posted by a Tier-2 HTML micro-app through `window.kettuGenUi.submit`. */
 data class GenUiHtmlSubmitEvent(
@@ -94,6 +318,9 @@ fun GenUiHtmlSandbox(
     val currentOnDismiss by rememberUpdatedState(onDismiss)
 
     val initialStateJson = remember(entryId) { encodeGenUiState(state).toString() }
+    val sandboxHost = remember(entryId) { buildGenUiSandboxHost(entryId) }
+    val sandboxUrl = remember(sandboxHost) { "https://$sandboxHost/" }
+    val gestureGate = remember(entryId) { GenUiUserGestureGate() }
     val documentHtml = remember(entryId, html, colors.isDark, readOnly, fontPreference) {
         buildSandboxedGenUiDocument(
             rawHtml = html,
@@ -103,6 +330,8 @@ fun GenUiHtmlSandbox(
             fontPreference = fontPreference,
         )
     }
+    val documentBytesRef = remember(entryId) { AtomicReference(documentHtml.toByteArray(Charsets.UTF_8)) }
+    documentBytesRef.set(documentHtml.toByteArray(Charsets.UTF_8))
 
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var lastLoadedKey by remember(entryId) { mutableStateOf("") }
@@ -126,28 +355,17 @@ fun GenUiHtmlSandbox(
             .fillMaxWidth()
             .height(heightDp.dp),
         factory = { ctx ->
-            WebView(ctx).apply {
+            GenUiSandboxedWebView(ctx, gestureGate).apply {
                 setBackgroundColor(AndroidColor.TRANSPARENT)
                 isVerticalScrollBarEnabled = true
                 isHorizontalScrollBarEnabled = false
-                settings.apply {
-                    javaScriptEnabled = true
-                    allowFileAccess = false
-                    allowContentAccess = false
-                    @Suppress("DEPRECATION")
-                    allowFileAccessFromFileURLs = false
-                    @Suppress("DEPRECATION")
-                    allowUniversalAccessFromFileURLs = false
-                    blockNetworkLoads = true
-                    domStorageEnabled = false
-                    databaseEnabled = false
-                    mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                    setSupportMultipleWindows(false)
-                    javaScriptCanOpenWindowsAutomatically = false
-                    setSupportZoom(false)
-                    builtInZoomControls = false
-                    displayZoomControls = false
-                }
+                settings.applyKettuSandboxDefaults(
+                    javaScriptEnabled = true,
+                    domStorageEnabled = false,
+                    blockNetworkLoads = true,
+                    allowFileAccess = false,
+                    allowFileAccessFromFileURLs = false,
+                )
                 addJavascriptInterface(
                     object {
                         @JavascriptInterface
@@ -162,6 +380,7 @@ fun GenUiHtmlSandbox(
                         @JavascriptInterface
                         fun submit(payloadJson: String) {
                             if (currentReadOnly) return
+                            if (!gestureGate.consumeIfActive()) return
                             val obj = runCatching { KettuJson.parseToJsonElement(payloadJson) as? JsonObject }.getOrNull()
                                 ?: return
                             val action = obj.str("action")?.takeIf { it.isNotBlank() } ?: "submit"
@@ -182,6 +401,7 @@ fun GenUiHtmlSandbox(
                         @JavascriptInterface
                         fun dismiss() {
                             if (currentReadOnly) return
+                            if (!gestureGate.consumeIfActive()) return
                             mainHandler.post { currentOnDismiss() }
                         }
 
@@ -206,10 +426,20 @@ fun GenUiHtmlSandbox(
                         view: WebView?,
                         request: WebResourceRequest?,
                     ): WebResourceResponse? {
-                        val scheme = request?.url?.scheme?.lowercase(Locale.US) ?: return forbiddenResponse()
-                        return when (scheme) {
-                            "about", "data", "blob" -> null
-                            else -> forbiddenResponse()
+                        val uri = request?.url ?: return sandboxForbiddenResponse()
+                        return when (
+                            planGenUiIntercept(
+                                scheme = uri.scheme,
+                                host = uri.host,
+                                port = uri.port,
+                                encodedPath = uri.encodedPath,
+                                expectedHost = sandboxHost,
+                            )
+                        ) {
+                            GenUiInterceptDecision.SERVE_DOCUMENT ->
+                                sandboxHtmlResponse(documentBytesRef.get(), GENUI_SANDBOX_CSP)
+                            GenUiInterceptDecision.PASS_THROUGH -> null
+                            GenUiInterceptDecision.BLOCK -> sandboxForbiddenResponse()
                         }
                     }
                 }
@@ -220,13 +450,15 @@ fun GenUiHtmlSandbox(
             val key = "$entryId|${colors.isDark}|${html.hashCode()}|$readOnly|${fontPreference.key}|${initialStateJson.hashCode()}"
             if (lastLoadedKey != key) {
                 lastLoadedKey = key
-                web.loadDataWithBaseURL("about:blank", documentHtml, "text/html", "UTF-8", null)
+                gestureGate.reset()
+                web.loadUrl(sandboxUrl)
             }
         },
     )
 
     DisposableEffect(entryId) {
         onDispose {
+            gestureGate.reset()
             webViewRef?.apply {
                 stopLoading()
                 removeJavascriptInterface("KettuGenUiBridge")
@@ -237,15 +469,6 @@ fun GenUiHtmlSandbox(
     }
 }
 
-private fun forbiddenResponse(): WebResourceResponse = WebResourceResponse(
-    "text/plain",
-    "UTF-8",
-    403,
-    "Forbidden",
-    emptyMap(),
-    ByteArrayInputStream(ByteArray(0)),
-)
-
 /** Builds the complete sandboxed HTML document with CSP, Kettu CSS tokens, and JS bridge. */
 internal fun buildSandboxedGenUiDocument(
     rawHtml: String,
@@ -255,11 +478,13 @@ internal fun buildSandboxedGenUiDocument(
     fontPreference: ThemeFontPreference = ThemeFontPreference.Default,
 ): String {
     val themeName = if (colors.isDark) "dark" else "light"
-    val safeStateJson = initialStateJson.replace("</", "<\\/")
+    val safeStateJson = escapeJsonForInlineScript(initialStateJson)
     val headInjection = """
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
         $GENUI_CSP_META
+        <meta http-equiv="x-dns-prefetch-control" content="off">
+        $DISABLE_WEBRTC_INLINE_SCRIPT
         <style>
           :root {
             color-scheme: $themeName;
@@ -370,6 +595,7 @@ internal fun buildSandboxedGenUiDocument(
               }
             };
             window.kettuGenUi = bridge;
+            document.documentElement.setAttribute("data-theme", "$themeName");
             window.__kettuGenUiSync = function (nextState, nextReadOnly) {
               if (nextState && typeof nextState === "object") {
                 bridge.state = nextState;
@@ -383,26 +609,11 @@ internal fun buildSandboxedGenUiDocument(
         </script>
     """.trimIndent()
 
-    val trimmed = rawHtml.trim()
-    val headMatch = Regex("""<head\b[^>]*>""", RegexOption.IGNORE_CASE).find(trimmed)
-    val htmlMatch = Regex("""<html\b[^>]*>""", RegexOption.IGNORE_CASE).find(trimmed)
-    return when {
-        headMatch != null -> buildString {
-            append(trimmed, 0, headMatch.range.last + 1)
-            append('\n')
-            append(headInjection)
-            append('\n')
-            append(trimmed, headMatch.range.last + 1, trimmed.length)
-        }
-        htmlMatch != null -> buildString {
-            append(trimmed, 0, htmlMatch.range.last + 1)
-            append("\n<head>\n")
-            append(headInjection)
-            append("\n</head>\n")
-            append(trimmed, htmlMatch.range.last + 1, trimmed.length)
-        }
-        else -> "<!doctype html><html data-theme=\"$themeName\"><head>$headInjection</head><body>$trimmed</body></html>"
-    }
+    return injectSandboxedHtmlHead(
+        html = rawHtml.trim(),
+        headContent = headInjection,
+        fragmentHtmlAttributes = """ data-theme="$themeName"""",
+    )
 }
 
 private fun Color.toCssColor(): String {

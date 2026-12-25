@@ -538,9 +538,76 @@ class RichBlockRendererTest {
         assertFalse(isAllowedRenderAssetUrl("http://127.0.0.1:8080/x.js"))
         assertFalse(isAllowedRenderAssetUrl("file:///etc/hosts"))
         assertFalse(isAllowedRenderAssetUrl("javascript:alert(1)"))
+        assertFalse(isAllowedRenderAssetUrl("file:///android_asset/render/../../etc/hosts"))
+        assertFalse(isAllowedRenderAssetUrl("file:///android_asset/render/%2e%2e/secret"))
 
         assertFalse(shouldRecreateWebViewForDensityChange(2.625f, 2.625f))
         assertTrue(shouldRecreateWebViewForDensityChange(3.0f, 2.0f))
         assertFalse(shouldRecreateWebViewForDensityChange(0f, 2.0f))
+    }
+
+    @Test
+    fun `full-screen SVG viewer HTML disables scripts and file-origin allowances`() {
+        val html = buildFullScreenRenderHtml(
+            kind = "svg",
+            source = """<svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="40"/></svg>""",
+            isDark = false,
+        )
+        assertTrue(html.contains("Content-Security-Policy"))
+        assertTrue(html.contains("script-src 'none'"))
+        assertFalse(html.contains("<script"), "SVG full-screen HTML must not emit any script tag")
+        assertFalse(html.contains("file:"), "SVG full-screen HTML must not allow file: sources")
+
+        val svgPolicy = fullScreenRenderWebViewPolicy("svg")
+        assertFalse(svgPolicy.javaScriptEnabled)
+        assertFalse(svgPolicy.allowFileAccess)
+        assertFalse(svgPolicy.allowFileAccessFromFileURLs)
+        assertTrue(svgPolicy.blockNetworkLoads)
+        assertFalse(svgPolicy.domStorageEnabled)
+
+        assertEquals(
+            FullScreenRenderInterceptDecision.SERVE_SVG_DOCUMENT,
+            planFullScreenRenderIntercept(
+                kind = "svg",
+                scheme = "https",
+                host = FULLSCREEN_SVG_SANDBOX_HOST,
+                port = -1,
+                encodedPath = "/svg.html",
+                rawUrl = FULLSCREEN_SVG_SANDBOX_URL,
+            ),
+        )
+        assertEquals(
+            FullScreenRenderInterceptDecision.PASS_THROUGH,
+            planFullScreenRenderIntercept(
+                kind = "svg",
+                scheme = "data",
+                host = null,
+                port = -1,
+                encodedPath = null,
+                rawUrl = "data:image/png;base64,AAAA",
+            ),
+        )
+        assertEquals(
+            FullScreenRenderInterceptDecision.BLOCK,
+            planFullScreenRenderIntercept(
+                kind = "svg",
+                scheme = "file",
+                host = "",
+                port = -1,
+                encodedPath = "/android_asset/render/render.html",
+                rawUrl = "file:///android_asset/render/render.html",
+            ),
+        )
+        assertEquals(
+            FullScreenRenderInterceptDecision.BLOCK,
+            planFullScreenRenderIntercept(
+                kind = "svg",
+                scheme = "https",
+                host = "example.com",
+                port = -1,
+                encodedPath = "/pixel.png",
+                rawUrl = "https://example.com/pixel.png",
+            ),
+        )
     }
 }

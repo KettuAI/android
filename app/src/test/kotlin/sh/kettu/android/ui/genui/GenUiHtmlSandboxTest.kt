@@ -70,6 +70,110 @@ class GenUiHtmlSandboxTest {
     }
 
     @Test
+    fun `sandbox document places CSP and bridge outside leading HTML comments`() {
+        val commented = "<!-- <head> -->\n<html><head><title>Card</title></head><body><button>OK</button></body></html>"
+        val doc = buildSandboxedGenUiDocument(
+            rawHtml = commented,
+            colors = LightKettuColors,
+            initialStateJson = """{"v":1}""",
+            readOnly = false,
+        )
+        val commentEnd = doc.indexOf("-->")
+        val cspIndex = doc.indexOf("Content-Security-Policy")
+        val bridgeIndex = doc.indexOf("window.kettuGenUi = bridge")
+        assertTrue(commentEnd >= 0)
+        assertTrue(cspIndex > commentEnd, "CSP meta must not be placed inside a leading HTML comment")
+        assertTrue(bridgeIndex > commentEnd, "Bridge script must not be placed inside a leading HTML comment")
+        assertTrue(doc.contains("frame-src 'none'"))
+        assertTrue(doc.contains("object-src 'none'"))
+    }
+
+    @Test
+    fun `GenUI interception serves only the card root document and inline schemes`() {
+        val host = buildGenUiSandboxHost("entry-1")
+        assertEquals(
+            GenUiInterceptDecision.SERVE_DOCUMENT,
+            planGenUiIntercept("https", host, -1, "/", host),
+        )
+        assertEquals(
+            GenUiInterceptDecision.PASS_THROUGH,
+            planGenUiIntercept("data", null, -1, null, host),
+        )
+        assertEquals(
+            GenUiInterceptDecision.PASS_THROUGH,
+            planGenUiIntercept("blob", null, -1, null, host),
+        )
+        assertEquals(
+            GenUiInterceptDecision.BLOCK,
+            planGenUiIntercept("https", host, -1, "/other", host),
+        )
+        assertEquals(
+            GenUiInterceptDecision.BLOCK,
+            planGenUiIntercept("https", buildGenUiSandboxHost("entry-2"), -1, "/", host),
+        )
+        assertEquals(
+            GenUiInterceptDecision.BLOCK,
+            planGenUiIntercept("https", "example.com", -1, "/x.png", host),
+        )
+        assertEquals(
+            GenUiInterceptDecision.BLOCK,
+            planGenUiIntercept("file", "", -1, "/etc/hosts", host),
+        )
+    }
+
+    @Test
+    fun `user gesture gate requires genuine tap, allows script-processed clicks, and rejects scrolls or unprompted calls`() {
+        var now = 1_000L
+        val gate = GenUiUserGestureGate(activationWindowMs = 5_000L, nowMs = { now })
+
+        // Unprompted submit/dismiss on load is blocked.
+        assertFalse(gate.isActive())
+        assertFalse(gate.consumeIfActive())
+
+        // Vertical scroll drag exceeding touchSlop does not arm the gate.
+        gate.onTouchDown(100f, 100f)
+        gate.onTouchMove(100f, 160f, touchSlopPx = 24f)
+        gate.onTouchUp(100f, 160f, touchSlopPx = 24f)
+        assertFalse(gate.consumeIfActive())
+
+        // Cancelled touch (parent list intercepted scroll) does not arm the gate.
+        gate.onTouchDown(100f, 100f)
+        gate.onTouchCancel()
+        gate.onTouchUp(100f, 100f, touchSlopPx = 24f)
+        assertFalse(gate.consumeIfActive())
+
+        // Multi-touch gesture does not arm the gate.
+        gate.onTouchDown(100f, 100f)
+        gate.onPointerDown()
+        gate.onTouchUp(100f, 100f, touchSlopPx = 24f)
+        assertFalse(gate.consumeIfActive())
+
+        // Genuine tap with minor finger jitter arms the gate and succeeds after async script handling.
+        gate.onTouchDown(120f, 200f)
+        gate.onTouchMove(124f, 205f, touchSlopPx = 24f)
+        gate.onTouchUp(124f, 205f, touchSlopPx = 24f)
+        assertTrue(gate.isActive())
+        now += 350L // Script validates / animates before calling kettuGenUi.submit(...)
+        assertTrue(gate.consumeIfActive())
+        // Single tap is consumed after one submit/dismiss.
+        assertFalse(gate.consumeIfActive())
+
+        // Stale tap past the activation window expires.
+        gate.onTouchDown(120f, 200f)
+        gate.onTouchUp(120f, 200f, touchSlopPx = 24f)
+        now += 5_001L
+        assertFalse(gate.consumeIfActive())
+
+        // Explicit keyboard / accessibility activation arms the gate, and reset() clears it on reload.
+        gate.recordExplicitActivation()
+        assertTrue(gate.isActive())
+        gate.reset()
+        assertFalse(gate.consumeIfActive())
+        gate.recordExplicitActivation()
+        assertTrue(gate.consumeIfActive())
+    }
+
+    @Test
     fun `waiting GenUi ThreadRequest supports dismiss without biometric allow prompt`() {
         val entry = GenUiEntry(
             id = "g-wait",
