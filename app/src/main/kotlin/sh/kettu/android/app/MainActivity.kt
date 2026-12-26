@@ -129,6 +129,19 @@ class MainActivity : AppCompatActivity() {
         appModel.onActivityStarted()
     }
 
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        // ColorOS 17 sets PRIVATE_FLAG_APP_PROGRESS_GENERATION_ALLOWED on DecorView during attach
+        // without forwarding gesture MotionEvents to WindowOnBackInvokedDispatcher, which causes
+        // SystemUI's BackAnimationController to withhold live onBackProgressed callbacks.
+        // Re-applying PhoneWindow's LayoutParams after attach clears that stale private bit.
+        window.decorView.post {
+            if (!isDestroyed && window.decorView.isAttachedToWindow) {
+                windowManager.updateViewLayout(window.decorView, window.attributes)
+            }
+        }
+    }
+
     override fun onResume() {
         super.onResume()
         secureScreen.sync()
