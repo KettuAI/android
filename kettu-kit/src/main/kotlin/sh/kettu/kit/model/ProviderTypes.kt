@@ -274,6 +274,8 @@ data class ProviderModel(
     val source: ProviderModelSource = ProviderModelSource.CUSTOM,
     val missingUpstream: Boolean? = null,
     val userModified: Boolean? = null,
+    /** Whether the user set the effort levels, by the marks the computer keeps. It is only read. */
+    val levelsEdited: Boolean = false,
 ) {
     val displayName: String
         get() = name?.takeIf { it.isNotEmpty() } ?: id
@@ -335,7 +337,15 @@ private object ProviderModelSerializer : KSerializer<ProviderModel> {
             source = ProviderModelSource.fromRaw(obj.str("source")),
             missingUpstream = obj.bool("missingUpstream"),
             userModified = obj.bool("userModified"),
+            levelsEdited = levelsEdited(obj),
         )
+    }
+
+    /** A field is marked `true`, or "maybe" when an earlier version marked the model as a whole. */
+    private fun levelsEdited(obj: JsonObject): Boolean {
+        val edits = obj["edits"] as? JsonObject
+            ?: return obj.bool("userModified") == true && obj.bool("onlyTicked") != true
+        return edits.bool("reasoning") == true || edits.str("reasoning") == "maybe"
     }
 }
 
