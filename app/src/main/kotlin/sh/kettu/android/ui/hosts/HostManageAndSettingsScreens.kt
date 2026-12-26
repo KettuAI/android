@@ -191,7 +191,7 @@ import sh.kettu.kit.client.sharingStatus
 import sh.kettu.kit.client.skipAgentUpdate
 import sh.kettu.kit.client.submitReport
 import sh.kettu.kit.client.syncUsage
-import sh.kettu.kit.client.uninstallHarness
+import sh.kettu.kit.client.uninstallHarnessAndUpdateSettings
 import sh.kettu.kit.client.unpublish
 import sh.kettu.kit.client.unskipAgentUpdate
 import sh.kettu.kit.client.updateAgent
@@ -734,6 +734,7 @@ private fun HostHarnessesManagePage(
     val colors = Palette.colors
     val scope = rememberCoroutineScope()
 
+    var allAgents by remember { mutableStateOf<List<AgentStatus>>(emptyList()) }
     var agents by remember { mutableStateOf<List<AgentStatus>>(emptyList()) }
     var env by remember { mutableStateOf<EnvironmentInfo?>(null) }
     var settings by remember { mutableStateOf<HostSettings?>(null) }
@@ -775,6 +776,7 @@ private fun HostHarnessesManagePage(
     suspend fun reload(checkUpdates: Boolean = false) {
         runCatching {
             val list = if (checkUpdates) host.client.checkAgentUpdates() else host.client.agents()
+            allAgents = list
             agents = list.filter { it.isDefault != false }
             env = runCatching { host.client.agentEnvironment() }.getOrNull()
             settings = runCatching { host.client.hostSettings() }.getOrNull()
@@ -791,7 +793,9 @@ private fun HostHarnessesManagePage(
         while (isActive) {
             delay(1500L)
             runCatching {
-                agents = host.client.agents().filter { it.isDefault != false }
+                val list = host.client.agents()
+                allAgents = list
+                agents = list.filter { it.isDefault != false }
             }
         }
     }
@@ -811,13 +815,13 @@ private fun HostHarnessesManagePage(
     }
 
     val updatable = remember(agents) {
-        agents.filter { (it.update != null || it.cli?.update != null) && it.listedInstalled }
+        agents.filter { (it.update != null || it.cli?.update != null) && it.isInstalledHarness }
     }
     val installed = remember(agents) {
-        agents.filter { it.listedInstalled && it.update == null && it.cli?.update == null }
+        agents.filter { it.isInstalledHarness && it.update == null && it.cli?.update == null }
     }
     val available = remember(agents) {
-        agents.filter { !it.listedInstalled }
+        agents.filter { !it.isInstalledHarness }
     }
 
     Column(
@@ -883,7 +887,9 @@ private fun HostHarnessesManagePage(
                                     loading = true
                                     scope.launch {
                                         runCatching {
-                                            agents = host.client.reloadEnvironment().filter { it.isDefault != false }
+                                            val list = host.client.reloadEnvironment()
+                                            allAgents = list
+                                            agents = list.filter { it.isDefault != false }
                                             env = runCatching { host.client.agentEnvironment() }.getOrNull()
                                             app.showToast(KettuStrings.t("Environment reloaded"))
                                         }.onFailure { error = it.message }
@@ -1107,9 +1113,15 @@ private fun HostHarnessesManagePage(
                     onClick = {
                         val removeCli = uninstallRemoveProgram
                         val targetId = target.id
+                        val targetHarnessKey = target.harnessKey
+                        val snapshot = allAgents.ifEmpty { hostUi.agents }.ifEmpty { listOf(target) }
                         uninstallTarget = null
                         runHarnessAction(targetId) {
-                            val res = host.client.uninstallHarness(targetId, removeProgram = removeCli)
+                            val res = host.client.uninstallHarnessAndUpdateSettings(
+                                harnessId = targetHarnessKey,
+                                agents = snapshot,
+                                removeProgram = removeCli,
+                            )
                             if (!res.error.isNullOrBlank()) {
                                 error = res.error
                             } else {
@@ -1188,7 +1200,7 @@ private fun HarnessItemCard(
             }
             if (isRunning) {
                 DotMatrix(size = 16.dp, color = colors.control)
-            } else if (agent.listedInstalled) {
+            } else if (agent.isInstalledHarness) {
                 KettuTag(
                     text = KettuStrings.t("Installed"),
                     color = colors.success,
@@ -1242,7 +1254,7 @@ private fun HarnessItemCard(
         }
 
         // 自动更新开关（已安装时显示）
-        if (agent.listedInstalled && agent.pkg != null) {
+        if (agent.isInstalledHarness && agent.pkg != null) {
             Spacer(Modifier.height(10.dp))
             Row(
                 modifier = Modifier
@@ -1315,7 +1327,7 @@ private fun HarnessItemCard(
                         onClick = onCancel,
                     )
                 }
-                !agent.listedInstalled -> {
+                !agent.isInstalledHarness -> {
                     KettuButton(
                         text = if (busy) KettuStrings.t("Starting…") else KettuStrings.t("Install"),
                         icon = KettuIcon.Download,
@@ -1507,7 +1519,7 @@ fun HarnessDetailScreen(
                                 val meta = buildList {
                                     harness.version?.let { add("v$it") }
                                     harness.cli?.installed?.version?.let { add("CLI $it") }
-                                    if (harness.listedInstalled) add(KettuStrings.t("Installed"))
+                                    if (harness.isInstalledHarness) add(KettuStrings.t("Installed"))
                                     else add(KettuStrings.t("Not installed"))
                                 }.joinToString(" · ")
                                 Text(text = meta, style = KettuType.facts, color = colors.ink3)
@@ -1563,7 +1575,7 @@ fun HarnessDetailScreen(
                                 Text(text = path, style = KettuType.code, color = colors.ink)
                             }
                         }
-                        if (harness.listedInstalled && harness.pkg != null) {
+                        if (harness.isInstalledHarness && harness.pkg != null) {
                             if (!path.isNullOrBlank()) {
                                 Spacer(Modifier.height(10.dp))
                                 HostCardDivider(startIndent = 0.dp)
@@ -1583,7 +1595,7 @@ fun HarnessDetailScreen(
                         }
                         Spacer(Modifier.height(12.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (!harness.listedInstalled) {
+                            if (!harness.isInstalledHarness) {
                                 KettuButton(
                                     text = KettuStrings.t("Install"),
                                     icon = KettuIcon.Download,
@@ -1659,7 +1671,7 @@ fun HarnessDetailScreen(
                 }
 
                 // Danger zone
-                if (harness.listedInstalled) {
+                if (harness.isInstalledHarness) {
                     item {
                         KettuSectionHeader(title = KettuStrings.t("Danger zone"))
                         Spacer(Modifier.height(4.dp))
@@ -1709,7 +1721,11 @@ fun HarnessDetailScreen(
                         val removeCli = uninstallRemoveCli
                         confirmUninstall = false
                         runAction {
-                            val res = host.client.uninstallHarness(harness.id, removeProgram = removeCli)
+                            val res = host.client.uninstallHarnessAndUpdateSettings(
+                                harnessId = harnessKey,
+                                agents = allAgents.ifEmpty { hostUi.agents }.ifEmpty { listOf(harness) },
+                                removeProgram = removeCli,
+                            )
                             if (!res.error.isNullOrBlank()) {
                                 error = res.error
                             } else {
@@ -8277,22 +8293,24 @@ fun AgentDetailScreen(
                 }
 
                 // 卸载或删除额外添加的 Agent
-                item {
-                    KettuSectionHeader(title = KettuStrings.t("Danger zone"))
-                    Spacer(Modifier.height(4.dp))
-                    KettuCard(modifier = Modifier.fillMaxWidth(), borderColor = colors.dangerBorder) {
-                        val isAdded = a.isDefault == false
-                        KettuButton(
-                            text = if (isAdded) KettuStrings.t("Remove added agent") else KettuStrings.t("Uninstall harness"),
-                            icon = KettuIcon.Trash,
-                            style = KettuButtonStyle.Danger,
-                            modifier = Modifier.fillMaxWidth(),
-                            enabled = !busy,
-                            onClick = {
-                                removeTrashDir = false
-                                confirmRemove = true
-                            },
-                        )
+                val isAdded = a.isDefault == false
+                if (isAdded || a.isInstalledHarness) {
+                    item {
+                        KettuSectionHeader(title = KettuStrings.t("Danger zone"))
+                        Spacer(Modifier.height(4.dp))
+                        KettuCard(modifier = Modifier.fillMaxWidth(), borderColor = colors.dangerBorder) {
+                            KettuButton(
+                                text = if (isAdded) KettuStrings.t("Remove added agent") else KettuStrings.t("Uninstall harness"),
+                                icon = KettuIcon.Trash,
+                                style = KettuButtonStyle.Danger,
+                                modifier = Modifier.fillMaxWidth(),
+                                enabled = !busy,
+                                onClick = {
+                                    removeTrashDir = false
+                                    confirmRemove = true
+                                },
+                            )
+                        }
                     }
                 }
             }
@@ -8475,12 +8493,26 @@ fun AgentDetailScreen(
                         busy = true
                         scope.launch {
                             runCatching {
-                                if (isAdded) host.client.removeAgent(a.id, trash = flag)
-                                else host.client.uninstallHarness(a.id, removeProgram = flag)
-                                host.refreshAll()
-                                app.showToast(KettuStrings.t("Removed"))
-                                onBack()
-                            }.onFailure { error = it.message }
+                                if (isAdded) {
+                                    host.client.removeAgent(a.id, trash = flag)
+                                    host.refreshAll()
+                                    app.showToast(KettuStrings.t("Removed"))
+                                    onBack()
+                                } else {
+                                    val res = host.client.uninstallHarnessAndUpdateSettings(
+                                        harnessId = a.harnessKey,
+                                        agents = hostUi.agents.ifEmpty { listOf(a) },
+                                        removeProgram = flag,
+                                    )
+                                    host.refreshAll()
+                                    if (!res.error.isNullOrBlank()) {
+                                        error = res.error
+                                    } else {
+                                        app.showToast(KettuStrings.t("Uninstalled"))
+                                        onBack()
+                                    }
+                                }
+                            }.onFailure { error = it.message ?: KettuStrings.t("Action failed") }
                             busy = false
                         }
                     },
