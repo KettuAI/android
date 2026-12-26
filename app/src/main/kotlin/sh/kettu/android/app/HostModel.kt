@@ -1192,6 +1192,18 @@ class HostModel(
     val lastLiveSyncTimestampMs: Long
         get() = maxOf(lastListsSyncAtMs, lastLiveSignalAtMs)
 
+    private val botAvatarCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    /** Cached fixed-name avatars to re-read once per connection while still showing the kept copy. */
+    private val staleBotAvatars: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+    private val botAvatarReads = java.util.concurrent.ConcurrentHashMap<String, Mutex>()
+
+    private val botAvatarGenerations = java.util.concurrent.ConcurrentHashMap<String, Int>()
+
+    private val _botAvatarVersions = MutableStateFlow<Map<String, Int>>(emptyMap())
+    internal val botAvatarVersions: StateFlow<Map<String, Int>> = _botAvatarVersions.asStateFlow()
+
     init {
         loadFromOfflineCache()
         observeHostEvents()
@@ -4259,18 +4271,6 @@ class HostModel(
             )
         }
     }
-
-    private val botAvatarCache = java.util.concurrent.ConcurrentHashMap<String, String>()
-
-    /** Cached fixed-name avatars to re-read once per connection while still showing the kept copy. */
-    private val staleBotAvatars: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
-
-    private val botAvatarReads = java.util.concurrent.ConcurrentHashMap<String, Mutex>()
-
-    private val botAvatarGenerations = java.util.concurrent.ConcurrentHashMap<String, Int>()
-
-    private val _botAvatarVersions = MutableStateFlow<Map<String, Int>>(emptyMap())
-    internal val botAvatarVersions: StateFlow<Map<String, Int>> = _botAvatarVersions.asStateFlow()
 
     internal fun botAvatarVersion(botId: String): Int = _botAvatarVersions.value[botId] ?: 0
 
