@@ -465,6 +465,17 @@ class ProvidersSshThemesTest {
     }
 
     @Test
+    fun `leaves out a length Codex does not go by`() {
+        fun length(agentId: String, marks: String = ""): Int? = ModelJson.decodeFromJsonElement<ProviderModel>(
+            KettuJson.parseToJsonElement("""{"id":"gpt","source":"synced","contextWindow":1050000$marks}"""),
+        ).contextWindow(agentId)
+
+        assertEquals(null, length("codex~work", ""","codexKeepsWindow":true"""))
+        assertEquals(1_050_000, length("claude-code", ""","codexKeepsWindow":true"""))
+        assertEquals(1_050_000, length("codex"))
+    }
+
+    @Test
     fun `AgentProviderRouting ignores degenerate cached knownLevels and fallbackOption choices`() {
         val piProvider = HostModelProvider(
             id = "prov_relay",

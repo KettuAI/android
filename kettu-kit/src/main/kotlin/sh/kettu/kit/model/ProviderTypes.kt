@@ -276,9 +276,15 @@ data class ProviderModel(
     val userModified: Boolean? = null,
     /** Whether the user set the effort levels, by the marks the computer keeps. It is only read. */
     val levelsEdited: Boolean = false,
+    /** Whether Codex runs the model with a context length of its own instead. It is only read. */
+    val codexKeepsWindow: Boolean = false,
 ) {
     val displayName: String
         get() = name?.takeIf { it.isNotEmpty() } ?: id
+
+    /** The context length an agent goes by, or null when it is not known. */
+    fun contextWindow(agentId: String): Int? =
+        contextWindow.takeUnless { codexKeepsWindow && AgentProviderRouting.harnessId(agentId) == "codex" }
 }
 
 private object ProviderModelSerializer : KSerializer<ProviderModel> {
@@ -338,6 +344,7 @@ private object ProviderModelSerializer : KSerializer<ProviderModel> {
             missingUpstream = obj.bool("missingUpstream"),
             userModified = obj.bool("userModified"),
             levelsEdited = levelsEdited(obj),
+            codexKeepsWindow = obj.bool("codexKeepsWindow") == true,
         )
     }
 
