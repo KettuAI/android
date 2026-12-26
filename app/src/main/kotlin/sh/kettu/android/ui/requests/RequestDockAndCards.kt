@@ -92,11 +92,13 @@ import sh.kettu.android.ui.common.AnswerableItem
 import sh.kettu.android.ui.common.AttentionDot
 import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
+import sh.kettu.android.ui.common.secretFieldKeyboardOptions
 import sh.kettu.android.ui.common.KettuCard
 import sh.kettu.android.ui.common.KettuGlassStyle
 import sh.kettu.android.ui.common.KettuMarkdown
 import sh.kettu.android.ui.common.KettuSegmentedControl
 import sh.kettu.android.ui.common.KettuSwitch
+import sh.kettu.android.ui.common.kettuSwitchRow
 import sh.kettu.android.ui.common.KettuTag
 import sh.kettu.android.ui.common.LocalAnswerPause
 import sh.kettu.android.ui.common.answerPauseAlpha
@@ -209,7 +211,11 @@ internal fun RequestDock(
     val density = LocalDensity.current
     val imeBottomPx = WindowInsets.ime.getBottom(density)
     pause.show(
-        item = AnswerableItem(current.answerKey) {
+        item = AnswerableItem(
+            id = current.answerKey,
+            // Answering one request here opens the way only to the next of the session's own requests.
+            mayFollowAnswer = current !is ThreadRequest.BotWorkRequest && current !is ThreadRequest.Decision,
+        ) {
             host != null && sessionId != null && host.answers.answeredHere(sessionId, current)
         },
         waiting = requests.map { it.answerKey },
@@ -837,7 +843,7 @@ private fun PermissionRequestBody(
                         }
                         PermissionActionCardButton(
                             label = optLabel,
-                            description = opt.description,
+                            description = opt.description?.let(::visibleRequestText),
                             role = ordered.role,
                             iconOverride = optIcon,
                             onClick = {
@@ -1006,7 +1012,8 @@ internal fun QuestionsRequestBody(
                 },
                 placeholder = KettuStrings.t("Your answer"),
                 singleLine = q.secret,
-                secret = q.secret && !showSecret,
+                secret = q.secret,
+                revealSecret = showSecret,
                 trailing = if (q.secret) {
                     {
                         KettuIconView(
@@ -1282,8 +1289,8 @@ private fun PlanApprovalRequestBody(
                     buildModes.forEach { mode ->
                         val (cleanLabel, labelRecommended) = splitRecommendedOptionLabel(mode.name)
                         SelectableOptionCard(
-                            title = cleanLabel,
-                            description = mode.description,
+                            title = visibleRequestText(cleanLabel),
+                            description = mode.description?.let(::visibleRequestText),
                             selected = mode.id == selectedModeId,
                             multiSelect = false,
                             recommended = labelRecommended || mode.preferred == true,
@@ -1462,6 +1469,7 @@ private fun ElicitationRequestBody(
                                         KettuSwitch(
                                             checked = boolValues[field.key] == true,
                                             onCheckedChange = { boolValues[field.key] = it },
+                                            label = field.title,
                                         )
                                     }
                                 }
@@ -3029,7 +3037,8 @@ private fun RequestResourceRow(
             tint = colors.ink2,
             modifier = Modifier.padding(top = 2.dp),
         )
-        SelectableAsSent(title, modifier = Modifier.weight(1f)) {
+        val visibleTexts = listOfNotNull(title, subtitle).toTypedArray()
+        SelectableAsSent(*visibleTexts, modifier = Modifier.weight(1f)) {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
                     text = visibleRequestText(title),
@@ -3039,7 +3048,7 @@ private fun RequestResourceRow(
                 )
                 if (!subtitle.isNullOrBlank()) {
                     Text(
-                        text = subtitle,
+                        text = visibleRequestText(subtitle),
                         style = KettuType.tag,
                         color = colors.ink3,
                         softWrap = true,
@@ -3105,13 +3114,24 @@ private fun AllowUnseenDialog(
     onDismiss: () -> Unit,
 ) {
     val colors = Palette.colors
+    val pause = remember { AnswerPause() }
+    pause.show(AnswerableItem("allow-unseen", mayFollowAnswer = false), listOf("allow-unseen"))
+    val pauseView = pause.view()
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(KettuStrings.t("Allow without seeing it?"), style = KettuType.navTitle, color = colors.ink) },
         text = { Text(allowUnseenMessage(presentation), style = KettuType.body, color = colors.ink2) },
         confirmButton = {
-            TextButton(onClick = onConfirm) {
-                Text(KettuStrings.t("Allow anyway"), color = colors.dangerStrong)
+            AnswerPauseScope(pauseView) {
+                TextButton(
+                    onClick = { if (!pause.active) onConfirm() },
+                    enabled = !answersPaused(),
+                    modifier = Modifier
+                        .dropsPausedTaps(pause)
+                        .alpha(answerPauseAlpha()),
+                ) {
+                    Text(KettuStrings.t("Allow anyway"), color = colors.dangerStrong)
+                }
             }
         },
         dismissButton = {
@@ -3470,6 +3490,7 @@ private fun RequestTextInputBox(
     placeholder: String,
     singleLine: Boolean,
     secret: Boolean = false,
+    revealSecret: Boolean = false,
     keyboardType: KeyboardType = KeyboardType.Text,
     trailing: (@Composable () -> Unit)? = null,
 ) {
@@ -3500,8 +3521,8 @@ private fun RequestTextInputBox(
                 singleLine = singleLine,
                 maxLines = if (singleLine) 1 else 5,
                 cursorBrush = SolidColor(colors.control),
-                visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
-                keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
+                visualTransformation = if (secret && !revealSecret) PasswordVisualTransformation() else VisualTransformation.None,
+                keyboardOptions = secretFieldKeyboardOptions(secret, fallbackType = keyboardType),
                 modifier = Modifier.fillMaxWidth(),
             )
         }
@@ -3796,7 +3817,8 @@ internal fun localizedPermissionOptionLabel(option: PendingPermission.Option): S
         KETTU_ALLOW_BOT_MCP_OPTION_ID -> return KettuStrings.t("Always allow for this Bot")
         KETTU_ALLOW_SESSION_OPTION_ID -> return KettuStrings.t("Always allow in this session")
     }
-    val trimmed = option.name.trim()
+    // Trim only standard ASCII whitespace so control characters like U+0008 stay visible as marks.
+    val trimmed = option.name.trim { it == ' ' || it == '\t' || it == '\n' || it == '\r' }
     val canonical = when (trimmed.lowercase()) {
         // A name that does not say how long the answer lasts gets the words of its kind.
         "",
@@ -3809,7 +3831,8 @@ internal fun localizedPermissionOptionLabel(option: PendingPermission.Option): S
         "always deny", "always reject", "reject always", "deny always" -> "Always deny"
         else -> null
     }
-    return if (canonical != null) KettuStrings.t(canonical) else trimmed
+    if (canonical != null) return KettuStrings.t(canonical)
+    return visibleRequestText(trimmed).replace("\n", " \u21B5 ")
 }
 
 /** The desktop app's words for each kind of answer. */
@@ -4034,20 +4057,70 @@ private fun BotWorkRequestBody(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun BotDeliveryRequestBody(
+internal fun BotDeliveryRequestBody(
     request: ThreadRequest.BotDelivery,
     compact: Boolean,
     onAnswer: (String, Map<String, Any?>) -> Unit,
+    showResourceRow: Boolean = true,
 ) {
+    val colors = Palette.colors
     val entry = request.entry
     val delivery = entry.delivery
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        RequestResourceRow(
-            icon = KettuIcon.Bot,
-            title = entry.title.ifBlank { entry.projectName },
-            subtitle = entry.branch,
-        )
+        if (showResourceRow) {
+            RequestResourceRow(
+                icon = KettuIcon.Bot,
+                title = entry.title.ifBlank { entry.projectName },
+                subtitle = entry.branch,
+            )
+        }
+        val showBranchTag = !showResourceRow && !entry.branch.isNullOrBlank()
+        val hasStats = showBranchTag ||
+            (delivery.files ?: 0) > 0 ||
+            (delivery.added ?: 0) > 0 ||
+            (delivery.removed ?: 0) > 0
+        if (hasStats) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                if (showBranchTag) {
+                    val branchLabel = if (!delivery.base.isNullOrBlank()) {
+                        "${entry.branch} → ${delivery.base}"
+                    } else {
+                        entry.branch!!
+                    }
+                    sh.kettu.android.ui.bots.BotMiniTag(
+                        text = branchLabel,
+                        fg = colors.ink2,
+                        bg = colors.subtle,
+                    )
+                }
+                delivery.files?.takeIf { it > 0 }?.let { f ->
+                    sh.kettu.android.ui.bots.BotMiniTag(
+                        text = sh.kettu.android.ui.common.filesText(f),
+                        fg = colors.ink2,
+                        bg = colors.subtle,
+                    )
+                }
+                delivery.added?.takeIf { it > 0 }?.let { a ->
+                    sh.kettu.android.ui.bots.BotMiniTag(
+                        text = "+$a",
+                        fg = colors.success,
+                        bg = colors.successTint,
+                    )
+                }
+                delivery.removed?.takeIf { it > 0 }?.let { r ->
+                    sh.kettu.android.ui.bots.BotMiniTag(
+                        text = "-$r",
+                        fg = colors.dangerStrong,
+                        bg = colors.dangerTint,
+                    )
+                }
+            }
+        }
         if (delivery.summary.isNotBlank()) RequestReasonQuote(delivery.summary)
         AnswerRow {
             KettuButton(
@@ -4206,7 +4279,10 @@ private fun BotChangeRequestBody(
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
                     .background(colors.subtle)
-                    .clickable { keepSessions = !keepSessions }
+                    .kettuSwitchRow(
+                        checked = keepSessions,
+                        onCheckedChange = { keepSessions = it },
+                    )
                     .padding(horizontal = 12.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -4220,6 +4296,7 @@ private fun BotChangeRequestBody(
                 KettuSwitch(
                     checked = keepSessions,
                     onCheckedChange = { keepSessions = it },
+                    decorative = true,
                 )
             }
         }

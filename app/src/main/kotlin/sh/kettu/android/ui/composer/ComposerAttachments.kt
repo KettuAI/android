@@ -72,6 +72,7 @@ import sh.kettu.android.ui.session.computeInSampleSize
 import sh.kettu.android.ui.session.decodeImageDataUrl
 import sh.kettu.android.ui.session.isImageAttachment
 import sh.kettu.kit.model.Attachment
+import sh.kettu.android.ui.common.readStreamAtMost
 import sh.kettu.kit.remote.MAX_UPLOAD_BYTES
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -608,21 +609,9 @@ internal fun readUriAttachment(
 }
 
 /** Reads up to [maxBytes] from [input], throwing before buffering unbounded data in memory. */
-internal fun readBoundedBytes(input: InputStream, maxBytes: Int): ByteArray {
-    val out = ByteArrayOutputStream()
-    val buffer = ByteArray(16 * 1024)
-    var total = 0
-    while (true) {
-        val read = input.read(buffer)
-        if (read < 0) break
-        total += read
-        if (total > maxBytes) {
-            throw IllegalStateException(KettuStrings.t("Attachment exceeds the 20 MB limit."))
-        }
-        out.write(buffer, 0, read)
-    }
-    return out.toByteArray()
-}
+internal fun readBoundedBytes(input: InputStream, maxBytes: Int): ByteArray =
+    readStreamAtMost(input, maxBytes)
+        ?: throw IllegalStateException(KettuStrings.t("Attachment exceeds the 20 MB limit."))
 
 /**
  * Resolves the attachment MIME type using magic bytes for model-supported image formats

@@ -122,6 +122,12 @@ import sh.kettu.android.ui.common.DotMatrix
 import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuSegmentedControl
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import sh.kettu.android.ui.common.KettuSwitch
 import sh.kettu.android.ui.common.LocalAppLocked
 import sh.kettu.android.ui.common.ModalBottomSheet
@@ -1245,6 +1251,11 @@ fun ModelPickerSheet(
                                         .heightIn(min = 42.dp)
                                         .alpha(if (locked) 0.42f else 1f)
                                         .clip(FloatingMenuRowShape)
+                                        .semantics {
+                                            role = Role.Switch
+                                            toggleableState = ToggleableState(checked)
+                                            if (locked) disabled()
+                                        }
                                         .clickable {
                                             if (!isOnline) {
                                                 footHint = KettuStrings.t("Computer is offline")
@@ -1289,6 +1300,7 @@ fun ModelPickerSheet(
                                             haptics.toggle(next)
                                             onSetOption(opt.id, ConfigValue.Bool(next))
                                         },
+                                        decorative = true,
                                     )
                                 }
                             }

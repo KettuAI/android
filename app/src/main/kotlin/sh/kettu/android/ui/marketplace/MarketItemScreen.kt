@@ -61,6 +61,7 @@ import sh.kettu.android.app.CountForms
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.NewSessionTarget
+import sh.kettu.android.system.copySensitiveText
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
@@ -73,6 +74,7 @@ import sh.kettu.android.ui.common.AlertDialog
 import sh.kettu.android.ui.common.DotMatrix
 import sh.kettu.android.ui.common.KettuMarkdown
 import sh.kettu.android.ui.common.KettuSwitch
+import sh.kettu.android.ui.common.kettuSwitchRow
 import sh.kettu.android.ui.common.LinkConfirmationDialog
 import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.kit.client.addCommunityWorkflow
@@ -2172,7 +2174,10 @@ internal fun MarketMcpInstallFlowSheet(
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clickable { selectedAgents[ag.id] = !checked }
+                                            .kettuSwitchRow(
+                                                checked = checked,
+                                                onCheckedChange = { selectedAgents[ag.id] = it },
+                                            )
                                             .padding(horizontal = 16.dp, vertical = 10.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -2187,6 +2192,7 @@ internal fun MarketMcpInstallFlowSheet(
                                         KettuSwitch(
                                             checked = checked,
                                             onCheckedChange = { selectedAgents[ag.id] = it },
+                                            decorative = true,
                                         )
                                     }
                                 }
@@ -2777,7 +2783,7 @@ internal fun MarketMcpInstallFlowSheet(
                                 .background(colors.card)
                                 .border(0.5.dp, colors.line, RoundedCornerShape(16.dp))
                                 .clickable {
-                                    clipboard.setText(AnnotatedString(stage.device.userCode))
+                                    copySensitiveText(context, "device-code", stage.device.userCode)
                                     app.showToast(KettuStrings.t("Code copied"))
                                 }
                                 .padding(vertical = 18.dp),
@@ -3020,14 +3026,17 @@ internal fun SkillAgentsChoiceSheet(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { selected[ag.id] = !on }
+                                    .kettuSwitchRow(
+                                        checked = on,
+                                        onCheckedChange = { selected[ag.id] = it },
+                                    )
                                     .padding(horizontal = 16.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
                                 AgentMark(agentId = ag.id, size = 20.dp)
                                 Text(text = ag.name, style = KettuType.body, color = colors.ink, modifier = Modifier.weight(1f))
-                                KettuSwitch(checked = on, onCheckedChange = { selected[ag.id] = it })
+                                KettuSwitch(checked = on, onCheckedChange = { selected[ag.id] = it }, decorative = true)
                             }
                         }
                     }

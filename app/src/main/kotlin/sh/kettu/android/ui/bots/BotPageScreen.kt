@@ -96,6 +96,7 @@ import sh.kettu.android.ui.common.LocalKettuHazeState
 import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.android.ui.common.SwipeRevealRow
 import sh.kettu.android.ui.common.SwipeRowAction
+import sh.kettu.android.ui.common.swipeRevealSemantics
 import sh.kettu.android.ui.common.DustKey
 import sh.kettu.android.ui.common.DustPart
 import sh.kettu.android.ui.common.bottomSafeInsetPadding
@@ -858,7 +859,7 @@ fun BotPageScreen(
                                 onError = { app.showToast(it) },
                             )
                         } else {
-                            scope.launch {
+                            app.launchPersistentAction {
                                 host.deleteBotChat(bot.id, cid)
                                     .onFailure { app.showToast(it.message ?: KettuStrings.t("Delete failed")) }
                             }
@@ -1205,6 +1206,7 @@ private fun BotChatRowItem(
                     border = BorderStroke(0.5.dp, colors.line),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .swipeRevealSemantics()
                         .combinedClickable(
                             onClick = {
                                 if (isRevealed) close() else onClick()

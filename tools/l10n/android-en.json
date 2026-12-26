@@ -54,6 +54,7 @@
   "Replied (live chip)": "Replied",
   "Report (overview)": "Report",
   "Report listing: %@": "Report %@",
+  "Review (delivery)": "Review",
   "Review (step)": "Review",
   "Revoke (MCP grant)": "Revoke",
   "Revoke SSH lease": "Revoke",
@@ -76,5 +77,8 @@
   "Up (folder)": "Up",
   "Your turn (overview)": "Your turn",
   "Full (content)": "Full",
-  "only you (listing)": "only you"
+  "only you (listing)": "only you",
+  "Waiting for you · %@ (step)": "Waiting for you · %@",
+  "Waiting for you (step)": "Waiting for you",
+  "Kept (storage)": "Kept"
 }

@@ -72,6 +72,7 @@ import sh.kettu.android.ui.common.LazyListKeyUtils
 import sh.kettu.android.ui.common.KettuTag
 import sh.kettu.android.ui.common.SwipeRevealRow
 import sh.kettu.android.ui.common.SwipeRowAction
+import sh.kettu.android.ui.common.swipeRevealSemantics
 import sh.kettu.android.ui.hosts.MemoryDegradedLayerCard
 import sh.kettu.android.ui.hosts.MemoryEditorSheet
 import sh.kettu.android.ui.hosts.MemorySourcePill
@@ -553,6 +554,7 @@ fun BotMemoryView(
                                 border = BorderStroke(0.5.dp, colors.line),
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .swipeRevealSemantics()
                                     .combinedClickable(
                                         onClick = {
                                             if (isRevealed) {

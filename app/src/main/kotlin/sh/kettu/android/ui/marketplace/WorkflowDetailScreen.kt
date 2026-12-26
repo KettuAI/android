@@ -74,6 +74,7 @@ import sh.kettu.android.ui.common.KettuCard
 import sh.kettu.android.ui.common.KettuSectionHeader
 import sh.kettu.android.ui.common.KettuSegmentedControl
 import sh.kettu.android.ui.common.KettuSwitch
+import sh.kettu.android.ui.common.kettuSwitchRow
 import sh.kettu.android.ui.common.KettuTag
 import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.kit.client.addCommunityWorkflow
@@ -316,9 +317,23 @@ fun WorkflowDetailScreen(
 
                     // 1. 头部概要、启停开关与统计指标
                     item {
+                        val onToggleWorkflow: (Boolean) -> Unit = { on ->
+                            scope.launch {
+                                runCatching {
+                                    val updated = host.client.setWorkflowEnabled(workflowId, on)
+                                    host.marketplaceState.markInstalledDirty()
+                                    file = file?.copy(entry = updated)
+                                }.onFailure { error = it.message }
+                            }
+                        }
                         KettuCard(modifier = Modifier.fillMaxWidth()) {
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .kettuSwitchRow(
+                                        checked = entry.enabled,
+                                        onCheckedChange = onToggleWorkflow,
+                                    ),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
@@ -335,15 +350,8 @@ fun WorkflowDetailScreen(
                                 )
                                 KettuSwitch(
                                     checked = entry.enabled,
-                                    onCheckedChange = { on ->
-                                        scope.launch {
-                                            runCatching {
-                                                val updated = host.client.setWorkflowEnabled(workflowId, on)
-                                                host.marketplaceState.markInstalledDirty()
-                                                file = file?.copy(entry = updated)
-                                            }.onFailure { error = it.message }
-                                        }
-                                    },
+                                    onCheckedChange = onToggleWorkflow,
+                                    decorative = true,
                                 )
                             }
                             if (!entry.plugin.isNullOrBlank()) {

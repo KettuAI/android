@@ -101,6 +101,7 @@ import sh.kettu.android.app.SessionPanelKind
 import sh.kettu.android.app.SessionRef
 import sh.kettu.android.app.TaskRef
 import sh.kettu.android.app.isBotPinned
+import sh.kettu.android.app.resolveTaskQuestionSessionTarget
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.HostSystemIcon
 import sh.kettu.android.theme.KettuIcon
@@ -196,6 +197,7 @@ private data class HomeAppSlice(
     val homeFlatProjectOrder: List<String>,
     val homeBotOrder: List<String>,
     val homeFolds: Map<String, Boolean>,
+    val foldedParents: Set<String>,
     val pinnedBots: Set<String>,
 ) {
     fun isHomeFoldOpen(key: String, defaultOpen: Boolean = true): Boolean = homeFolds[key] ?: defaultOpen
@@ -212,6 +214,7 @@ private data class HomeAppSlice(
             homeFlatProjectOrder = state.homeFlatProjectOrder,
             homeBotOrder = state.homeBotOrder,
             homeFolds = state.homeFolds,
+            foldedParents = state.foldedParents,
             pinnedBots = state.pinnedBots,
         )
     }
@@ -394,11 +397,15 @@ fun HomeScreen(
             },
             taskSummaryResolver = { hostId, task ->
                 val view = requestSnapshot.taskViewFor(hostId, task.id)
-                val need = view?.needs?.lastOrNull {
-                    it !is sh.kettu.kit.model.TaskNeed.Asking && it !is sh.kettu.kit.model.TaskNeed.Unknown
-                }
+                val need = view?.needs?.lastOrNull { it.isOwnTaskNeed }
                 val connected = allHostStates[hostId]?.effectiveLinkVisual(nowMs) == HostLinkVisual.Online
                 taskNeedSummaryLine(need, view, task, connected)
+            },
+            taskDestinationResolver = { hostId, task ->
+                val view = requestSnapshot.taskViewFor(hostId, task.id)
+                resolveTaskQuestionSessionTarget(hostId, task, view, hostsById.keys)
+                    ?.let { AppRoute.Session(it) }
+                    ?: AppRoute.Task(TaskRef(hostId, task.id))
             },
             waitingResolver = { hostId, sessionId ->
                 requestSnapshot.waitingRequestsFor(
@@ -994,6 +1001,7 @@ fun HomeScreen(
                             app = app,
                             items = snapshot.pinned.projects,
                             treeExpandedMap = treeExpandedMap,
+                            foldedParents = appState.foldedParents,
                             foldKeyOf = foldKeyOf,
                             showHostPill = false,
                             showHostSecondLine = several,
@@ -1100,6 +1108,7 @@ fun HomeScreen(
                     HomePinnedNodeRow(
                         app = app,
                         node = node,
+                        foldedParents = appState.foldedParents,
                         isTreeStyle = isTreeStyle,
                         showHostName = several,
                         showComputerPlace = showComputerPlace,
@@ -1284,6 +1293,7 @@ fun HomeScreen(
                                     app = app,
                                     items = group.computerPinned.projects,
                                     treeExpandedMap = treeExpandedMap,
+                                    foldedParents = appState.foldedParents,
                                     foldKeyOf = foldKeyOf,
                                     showHostPill = false,
                                     showComputerPlace = showComputerPlace,
@@ -1403,6 +1413,7 @@ fun HomeScreen(
                             HomePinnedNodeRow(
                                 app = app,
                                 node = node,
+                                foldedParents = appState.foldedParents,
                                 isTreeStyle = isTreeStyle,
                                 showHostName = false,
                                 showComputerPlace = showComputerPlace,
@@ -1458,6 +1469,7 @@ fun HomeScreen(
                                 app = app,
                                 items = group.items,
                                 treeExpandedMap = treeExpandedMap,
+                                foldedParents = appState.foldedParents,
                                 foldKeyOf = foldKeyOf,
                                 showHostPill = false,
                                 showComputerPlace = showComputerPlace,
@@ -1581,6 +1593,7 @@ fun HomeScreen(
                         app = app,
                         items = snapshot.flatItems,
                         treeExpandedMap = treeExpandedMap,
+                        foldedParents = appState.foldedParents,
                         foldKeyOf = foldKeyOf,
                         showHostPill = several,
                         showComputerPlace = showComputerPlace,

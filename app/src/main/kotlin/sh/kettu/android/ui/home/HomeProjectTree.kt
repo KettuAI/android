@@ -43,8 +43,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -76,6 +74,7 @@ import sh.kettu.android.ui.common.PlanProgressRing
 import sh.kettu.android.ui.common.ProjectIconMark
 import sh.kettu.android.ui.common.SwipeRevealRow
 import sh.kettu.android.ui.common.SwipeRowAction
+import sh.kettu.android.ui.common.swipeRevealSemantics
 import sh.kettu.android.ui.common.WorkflowSegmentedRing
 import sh.kettu.android.ui.common.dustAnchor
 import sh.kettu.android.ui.common.rememberKettuHaptics
@@ -113,6 +112,7 @@ internal fun LazyListScope.homeTreeProjectItems(
     app: AppModel,
     items: List<HomeProject>,
     treeExpandedMap: Map<String, Boolean>,
+    foldedParents: Set<String> = emptySet(),
     foldKeyOf: (HomeProject) -> String,
     showHostPill: Boolean,
     showHostSecondLine: Boolean = false,
@@ -256,6 +256,7 @@ internal fun LazyListScope.homeTreeProjectItems(
                 HomeTreeSessionRow(
                     app = app,
                     node = node,
+                    foldedParents = foldedParents,
                     online = online,
                     offline = offline,
                     showComputerPlace = showComputerPlace,
@@ -417,6 +418,7 @@ internal fun HomeTreeProjectRow(
                             onCommitReorder(cur, target, groupItemKeys, next)
                         }
                     },
+                    accessibilityStateDescription = foldStateDesc,
                 ),
         ) {
             Row(
@@ -424,12 +426,7 @@ internal fun HomeTreeProjectRow(
                     .fillMaxWidth()
                     .heightIn(min = 42.dp)
                     .alpha(if (offline) 0.5f else 1f)
-                    .padding(horizontal = 20.dp)
-                    .semantics(mergeDescendants = true) {
-                        if (foldStateDesc != null) {
-                            stateDescription = foldStateDesc
-                        }
-                    },
+                    .padding(horizontal = 20.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -665,6 +662,7 @@ private fun HomeTreeHostPill(
 internal fun HomeTreeSessionRow(
     app: AppModel,
     node: HomeNode,
+    foldedParents: Set<String> = emptySet(),
     online: Boolean,
     offline: Boolean,
     showComputerPlace: Boolean,
@@ -696,6 +694,9 @@ internal fun HomeTreeSessionRow(
     var pinSubmenuOpen by remember(node.id) { mutableStateOf(false) }
     val isWorktree = session?.worktree?.isLive == true
     val isMuted = session != null && session.id in node.host.cachedNotificationChoices.muted
+    val expanded = remember(node.id, node.defaultOpen, foldedParents) {
+        isHomeNodeExpanded(node, foldedParents)
+    }
 
     val dustKey = when {
         session != null -> DustKey.session(node.host.id, session.id)
@@ -841,6 +842,7 @@ internal fun HomeTreeSessionRow(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 40.dp)
+                    .swipeRevealSemantics()
                     .combinedClickable(
                         onClick = {
                             if (isRevealed || openedSwipeKey != null) {
@@ -885,7 +887,7 @@ internal fun HomeTreeSessionRow(
                 }
 
                 // Title + worktree mark
-                val showUnread = node.showsUnreadIndicator(expanded = false)
+                val showUnread = node.showsUnreadIndicator(expanded = expanded)
                 Row(
                     modifier = Modifier.weight(1f),
                     verticalAlignment = Alignment.CenterVertically,
@@ -919,30 +921,14 @@ internal fun HomeTreeSessionRow(
                         KettuIconView(icon = KettuIcon.Pin, size = 11.dp, tint = colors.faint)
                     }
 
-                    // 有子会话/步骤时仅以轻量胶囊提示，不做三层缩进
                     if (node.children.isNotEmpty()) {
-                        Row(
-                            modifier = Modifier
-                                .height(18.dp)
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(colors.subtle)
-                                .padding(horizontal = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.5.dp),
-                        ) {
-                            KettuIconView(
-                                icon = KettuIcon.Subsession,
-                                size = 11.dp,
-                                tint = colors.faint,
-                            )
-                            Text(
-                                text = node.children.size.toString(),
-                                style = KettuType.tag.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium).tabular,
-                                color = colors.ink3,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
-                        }
+                        HomeNodeExpandPill(
+                            count = node.children.size,
+                            expanded = expanded,
+                            isTask = node.isTask,
+                            compact = true,
+                            onToggle = { app.toggleFoldParent(node.id) },
+                        )
                     }
 
                     if (session != null) {
@@ -953,6 +939,7 @@ internal fun HomeTreeSessionRow(
                         node = node,
                         online = online,
                         nowMs = nowMs,
+                        expanded = expanded,
                     )
                 }
             }
@@ -1059,15 +1046,42 @@ internal fun HomeTreeSessionRow(
             },
         )
     }
+    if (node.children.isNotEmpty()) {
+        HomeExpandableChildRows(
+            app = app,
+            node = node,
+            expanded = expanded,
+            showComputerPlace = showComputerPlace,
+            online = online,
+            dustKey = dustKey,
+            indentStart = 62.dp,
+            indentEnd = 20.dp,
+            onNavigate = onNavigate,
+            onOpenSession = { targetHostId, sid ->
+                if (targetHostId == node.host.id) {
+                    onOpenSession(sid)
+                } else {
+                    onNavigate(openChildSessionRoute(targetHostId, sid))
+                }
+            },
+            onOpenTask = onOpenTask,
+            onMarkSessionReadToggle = onMarkSessionReadToggle,
+            onRenameSession = onRenameSession,
+            onArchiveSessionAll = onArchiveSessionAll,
+            onArchiveSessionOnly = onArchiveSessionOnly,
+            onDeleteSession = onDeleteSession,
+        )
+    }
     }
 }
 
-/** 展开树子会话行尾主状态：Waiting > Running（可选 Plan 迷你环 + 九点阵）> Limit/Failed 红标 > Unread 蓝点 + 时间 > 相对时间。 */
+/** 展开树子会话行尾主状态：Waiting > Running（可选 Plan 迷你环 + 九点阵）> Limit/Failed/Interrupted > Unread 蓝点 + 时间 > 相对时间。 */
 @Composable
 internal fun HomeTreeSessionTrailingStatus(
     node: HomeNode,
     online: Boolean,
     nowMs: Long,
+    expanded: Boolean = false,
 ) {
     val colors = Palette.colors
     when {
@@ -1146,13 +1160,29 @@ internal fun HomeTreeSessionTrailingStatus(
             }
         }
 
-        node.waitsOnBackground || node.showsUnreadIndicator(expanded = false) -> {
+        node.isInterrupted -> {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                KettuIconView(icon = KettuIcon.AlertCircle, size = 12.dp, tint = colors.warning)
+                Text(
+                    text = KettuStrings.t("Interrupted"),
+                    style = KettuType.facts.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Medium),
+                    color = colors.warning,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+        }
+
+        node.waitsOnBackground || node.showsUnreadIndicator(expanded = expanded) -> {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 if (node.waitsOnBackground) BackgroundTasksMark(session = node.session, size = 13.dp)
-                if (node.showsUnreadIndicator(expanded = false)) Box(
+                if (node.showsUnreadIndicator(expanded = expanded)) Box(
                     modifier = Modifier
                         .size(7.dp)
                         .clip(CircleShape)

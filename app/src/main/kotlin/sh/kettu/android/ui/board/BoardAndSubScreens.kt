@@ -76,6 +76,8 @@ import sh.kettu.android.theme.KettuMonoFont
 import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.Palette
 import sh.kettu.android.theme.tabular
+import sh.kettu.android.ui.artifacts.artifactKindPalette
+import sh.kettu.android.ui.artifacts.artifactKindShortName
 import sh.kettu.android.ui.common.Dialog
 import sh.kettu.android.ui.common.DotMatrix
 import sh.kettu.android.ui.common.KettuButton
@@ -83,6 +85,7 @@ import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuCard
 import sh.kettu.android.ui.common.KettuSectionHeader
 import sh.kettu.android.ui.common.KettuSwitch
+import sh.kettu.android.ui.common.kettuSwitchRow
 import sh.kettu.android.ui.common.KettuTag
 import sh.kettu.android.ui.common.ProjectIconMark
 import sh.kettu.android.ui.composer.pickMode
@@ -468,6 +471,7 @@ fun BoardPanelScreen(
                     item(key = "artifacts_card") {
                         KettuCard(modifier = Modifier.fillMaxWidth(), padding = PaddingValues(0.dp)) {
                             artifacts.forEachIndexed { idx, art ->
+                                val kindPal = artifactKindPalette(art.kind)
                                 if (idx > 0) HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
                                 Row(
                                     modifier = Modifier
@@ -477,7 +481,7 @@ fun BoardPanelScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
-                                    KettuIconView(icon = KettuIcon.Artifacts, size = 17.dp, tint = colors.control)
+                                    KettuIconView(icon = kindPal.symbolIcon, size = 17.dp, tint = kindPal.color)
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
                                             text = art.title,
@@ -487,7 +491,7 @@ fun BoardPanelScreen(
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                         Text(
-                                            text = "v${art.version}",
+                                            text = "${artifactKindShortName(art.kind)} · v${art.version}",
                                             style = KettuType.facts,
                                             color = colors.ink3,
                                         )
@@ -1017,7 +1021,12 @@ fun NewSubSessionScreen(
             // 2. 项目目录与权限模式配置
             KettuCard(modifier = Modifier.fillMaxWidth()) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .kettuSwitchRow(
+                            checked = inheritProject,
+                            onCheckedChange = { inheritProject = it },
+                        ),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
@@ -1035,6 +1044,7 @@ fun NewSubSessionScreen(
                     KettuSwitch(
                         checked = inheritProject,
                         onCheckedChange = { inheritProject = it },
+                        decorative = true,
                     )
                 }
 

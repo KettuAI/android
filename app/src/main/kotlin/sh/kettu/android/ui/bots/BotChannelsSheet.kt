@@ -41,8 +41,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -55,6 +54,7 @@ import sh.kettu.android.app.AppRoute
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.MarketTabKind
+import sh.kettu.android.system.copySensitiveText
 import sh.kettu.android.theme.KettuIcon
 import sh.kettu.android.theme.KettuIconView
 import sh.kettu.android.theme.KettuMonoFont
@@ -67,6 +67,7 @@ import sh.kettu.android.ui.common.DotMatrix
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuCard
 import sh.kettu.android.ui.common.KettuSwitch
+import sh.kettu.android.ui.common.kettuSwitchRow
 import sh.kettu.android.ui.common.LazyListKeyUtils
 import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.kit.model.BotChannelBinding
@@ -374,7 +375,7 @@ private fun BotPluginChannelCard(
     onCopiedPairing: () -> Unit,
 ) {
     val colors = Palette.colors
-    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
     val title = remember(channel, locale) { channel.localizedTitle(locale) }
     val description = remember(channel, locale) { channel.localizedDescription(locale) }
     val isDefaultForBot = channel.config.defaultBotId == bot.id
@@ -423,7 +424,13 @@ private fun BotPluginChannelCard(
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             // Header: title, shortLabel badge, plugin subtitle, live status + host-level switch
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .kettuSwitchRow(
+                        checked = channel.config.enabled,
+                        enabled = isOnline && !saving,
+                        onCheckedChange = onToggleHostEnabled,
+                    ),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -478,6 +485,7 @@ private fun BotPluginChannelCard(
                     checked = channel.config.enabled,
                     enabled = isOnline && !saving,
                     onCheckedChange = onToggleHostEnabled,
+                    decorative = true,
                 )
             }
 
@@ -567,7 +575,15 @@ private fun BotPluginChannelCard(
 
             // Per-Bot binding switch (`bots.channelBind`)
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .kettuSwitchRow(
+                        checked = binding.enabled,
+                        enabled = isOnline && !saving,
+                        onCheckedChange = { enabled ->
+                            onUpdateBinding(binding.copy(enabled = enabled))
+                        },
+                    ),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -593,6 +609,7 @@ private fun BotPluginChannelCard(
                     onCheckedChange = { enabled ->
                         onUpdateBinding(binding.copy(enabled = enabled))
                     },
+                    decorative = true,
                 )
             }
 
@@ -686,7 +703,7 @@ private fun BotPluginChannelCard(
                         .clip(RoundedCornerShape(10.dp))
                         .background(colors.primaryBg)
                         .clickable {
-                            clipboard.setText(AnnotatedString(pairCommand))
+                            copySensitiveText(context, "pairing-code", pairCommand)
                             onCopiedPairing()
                         }
                         .padding(horizontal = 12.dp, vertical = 9.dp),

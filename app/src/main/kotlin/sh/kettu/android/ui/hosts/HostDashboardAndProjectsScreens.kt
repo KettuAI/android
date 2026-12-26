@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -64,6 +65,8 @@ import sh.kettu.android.app.HostManagePage
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.HostUpdateBadge
 import sh.kettu.android.app.KettuStrings
+import sh.kettu.android.app.shouldApplyDeferredNavigation
+import java.util.concurrent.atomic.AtomicBoolean
 import sh.kettu.android.app.MarketTabKind
 import sh.kettu.android.app.NewSessionTarget
 import sh.kettu.android.app.RelayDisplay
@@ -91,9 +94,11 @@ import sh.kettu.android.ui.common.KettuCard
 import sh.kettu.android.ui.common.KettuSectionHeader
 import sh.kettu.android.ui.common.KettuSegmentedControl
 import sh.kettu.android.ui.common.KettuSwitch
+import sh.kettu.android.ui.common.kettuSwitchRow
 import sh.kettu.android.ui.common.KettuTag
 import sh.kettu.android.ui.common.LazyListKeyUtils
 import sh.kettu.android.ui.common.ModalBottomSheet
+import sh.kettu.android.ui.common.sheetProtectedBody
 import sh.kettu.android.ui.common.PinActionRunner
 import sh.kettu.android.ui.common.PinPlacesBottomSheet
 import sh.kettu.android.ui.common.PinSheetRequest
@@ -2047,6 +2052,7 @@ private fun AddProjectPathBrowserSheet(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .imePadding()
             .navigationBarsPadding()
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -2120,7 +2126,8 @@ private fun AddProjectPathBrowserSheet(
         KettuCard(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(230.dp),
+                .height(230.dp)
+                .sheetProtectedBody(),
             padding = PaddingValues(0.dp),
         ) {
             if (loading && folders.isEmpty()) {
@@ -2215,6 +2222,10 @@ fun ProjectDetailScreen(
     val hostUi by host.state.collectAsState()
     val colors = Palette.colors
     val scope = rememberCoroutineScope()
+    val screenActive = remember { AtomicBoolean(true) }
+    DisposableEffect(Unit) {
+        onDispose { screenActive.set(false) }
+    }
     val online = hostUi.linkVisual == HostLinkVisual.Online
 
     val project = remember(hostUi.projects, projectPath) {
@@ -2545,7 +2556,13 @@ fun ProjectDetailScreen(
                         }
 
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .kettuSwitchRow(
+                                    checked = wtWaitForSetup,
+                                    enabled = online && !wtSaving,
+                                    onCheckedChange = { wtWaitForSetup = it },
+                                ),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
@@ -2565,6 +2582,7 @@ fun ProjectDetailScreen(
                                 checked = wtWaitForSetup,
                                 onCheckedChange = { wtWaitForSetup = it },
                                 enabled = online && !wtSaving,
+                                decorative = true,
                             )
                         }
 
@@ -2647,15 +2665,18 @@ fun ProjectDetailScreen(
             confirmButton = {
                 TextButton(
                     onClick = {
+                        val originPlace = app.currentNavigationPlace()
                         confirmRemoveProject = false
-                        scope.launch {
-                            runCatching {
-                                host.client.removeProject(projectPath)
-                                host.refreshAll()
-                                onBack()
-                            }.onFailure {
-                                app.showToast(it.message ?: KettuStrings.t("Could not remove project"))
-                            }
+                        app.launchPersistentAction {
+                            host.removeProject(projectPath)
+                                .onSuccess {
+                                    if (shouldApplyDeferredNavigation(originPlace, app.currentNavigationPlace(), screenActive.get())) {
+                                        onBack()
+                                    }
+                                }
+                                .onFailure {
+                                    app.showToast(it.message ?: KettuStrings.t("Could not remove project"))
+                                }
                         }
                     },
                 ) {

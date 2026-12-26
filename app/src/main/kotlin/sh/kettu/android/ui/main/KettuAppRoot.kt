@@ -137,6 +137,7 @@ import sh.kettu.android.ui.common.KettuCard
 import sh.kettu.android.ui.common.KettuGlassIconButton
 import sh.kettu.android.ui.common.KettuGlassStyle
 import sh.kettu.android.ui.common.KettuToastBar
+import sh.kettu.android.ui.common.resolveToastTimeoutMillis
 import sh.kettu.android.ui.common.LocalDustCoordinator
 import sh.kettu.android.ui.common.LocalKettuHazeState
 import sh.kettu.android.ui.common.LocalTopBarOverlayPadding
@@ -267,6 +268,7 @@ fun KettuAppRoot(
             val stack = backStacks[sec].orEmpty()
             if (stack.lastOrNull() != route) {
                 backStacks[sec] = stack + route
+                app.updateActiveNavigationSnapshot(backStacks.toMap())
             }
         }
     }
@@ -279,6 +281,7 @@ fun KettuAppRoot(
                 false
             } else {
                 backStacks[sec] = stack.dropLast(1)
+                app.updateActiveNavigationSnapshot(backStacks.toMap())
                 true
             }
         }
@@ -296,6 +299,7 @@ fun KettuAppRoot(
             if (app.state.value.section == targetSection) {
                 // 再次点击当前 Tab 返回该 Tab 根目录
                 backStacks[targetSection] = emptyList()
+                app.updateActiveNavigationSnapshot(backStacks.toMap())
             } else {
                 app.setSection(targetSection)
             }
@@ -306,6 +310,7 @@ fun KettuAppRoot(
         {
             val sec = app.state.value.section
             backStacks[sec] = emptyList()
+            app.updateActiveNavigationSnapshot(backStacks.toMap())
         }
     }
 
@@ -316,6 +321,7 @@ fun KettuAppRoot(
                 app.setSection(targetSection)
             }
             backStacks[targetSection] = stack
+            app.updateActiveNavigationSnapshot(backStacks.toMap())
         }
     }
 
@@ -329,6 +335,7 @@ fun KettuAppRoot(
         }
         app.setSection(cmd.section)
         backStacks[cmd.section] = cmd.stack
+        app.updateActiveNavigationSnapshot(backStacks.toMap())
         app.consumePendingExternalNav()
     }
 
@@ -352,10 +359,10 @@ fun KettuAppRoot(
         app.consumePendingRoute()
     }
 
-    // 顶部悬浮 Toast 自动消失（带操作按钮停留 4.5 秒，普通提示停留 2.6 秒）
+    // Auto-dismiss top toast using AccessibilityManager recommended timeout and screen-reader floor.
     LaunchedEffect(ui.toast?.id) {
         val t = ui.toast ?: return@LaunchedEffect
-        val durationMs = if (t.actionLabel != null && t.onAction != null) 4500L else 2600L
+        val durationMs = resolveToastTimeoutMillis(activity, t)
         delay(durationMs)
         if (app.state.value.toast?.id == t.id) {
             app.dismissToast()
@@ -505,11 +512,13 @@ fun KettuAppRoot(
                 exit = slideOutVertically { -it } + fadeOut(),
             ) {
                 ui.toast?.let { toast ->
-                    KettuToastBar(
-                        toast = toast,
-                        onDismiss = { app.dismissToast() },
-                        modifier = Modifier.widthIn(max = 520.dp),
-                    )
+                    key(toast.id) {
+                        KettuToastBar(
+                            toast = toast,
+                            onDismiss = { app.dismissToast() },
+                            modifier = Modifier.widthIn(max = 520.dp),
+                        )
+                    }
                 }
             }
         }

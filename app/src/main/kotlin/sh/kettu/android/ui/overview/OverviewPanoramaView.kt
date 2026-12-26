@@ -1439,12 +1439,14 @@ private fun PanoramaDeliveriesSection(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 items(artifacts, key = { "${it.first}/${it.second.id}" }) { (hostId, art) ->
-                    val kindLabel = when (art.kind) {
-                        ArtifactKind.DOCUMENT -> KettuStrings.t("Doc")
-                        ArtifactKind.SLIDES -> KettuStrings.t("Slides")
-                        ArtifactKind.SHEET -> KettuStrings.t("Sheet")
-                        ArtifactKind.CANVAS -> KettuStrings.t("Canvas")
-                        ArtifactKind.WEB -> KettuStrings.t("Web")
+                    val (kindIcon, kindLabel) = when (art.kind) {
+                        ArtifactKind.DOCUMENT -> KettuIcon.Doc to KettuStrings.t("Doc")
+                        ArtifactKind.SLIDES -> KettuIcon.Slides to KettuStrings.t("Slides")
+                        ArtifactKind.SHEET -> KettuIcon.Table to KettuStrings.t("Sheet")
+                        ArtifactKind.DIAGRAM -> KettuIcon.Flowchart to KettuStrings.t("Diagram")
+                        ArtifactKind.CANVAS -> KettuIcon.Paint to KettuStrings.t("Canvas")
+                        ArtifactKind.WEB -> KettuIcon.Globe to KettuStrings.t("Web")
+                        ArtifactKind.UNKNOWN -> KettuIcon.Artifacts to KettuStrings.t("Artifact")
                     }
                     Column(
                         modifier = Modifier
@@ -1460,7 +1462,7 @@ private fun PanoramaDeliveriesSection(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
-                            KettuIconView(icon = KettuIcon.File, size = 13.dp, tint = colors.ink2)
+                            KettuIconView(icon = kindIcon, size = 13.dp, tint = colors.ink2)
                             Text(
                                 text = kindLabel,
                                 style = KettuType.tag.copy(fontSize = 10.5.sp, fontWeight = FontWeight.Medium),

@@ -99,6 +99,7 @@ import sh.kettu.android.ui.common.HostLinkVisual
 import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuGlassStyle
+import sh.kettu.android.ui.common.KettuMarkdown
 import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.android.ui.common.ProjectIconMark
 import sh.kettu.android.ui.common.SegmentStepState
@@ -109,6 +110,7 @@ import sh.kettu.android.ui.common.kettuGlass
 import sh.kettu.android.ui.common.kettuPressScale
 import sh.kettu.android.ui.common.view
 import sh.kettu.android.ui.hosts.HostBanner
+import sh.kettu.android.ui.tasks.taskNeedKey
 import sh.kettu.kit.client.retryStep
 import sh.kettu.kit.client.reviewRound
 import sh.kettu.kit.model.SessionOrigin
@@ -117,6 +119,7 @@ import sh.kettu.kit.model.TaskNeed
 import sh.kettu.kit.model.TaskSummary
 import sh.kettu.kit.model.TaskView
 import sh.kettu.kit.model.ThreadRequest
+import sh.kettu.kit.model.formatWorkflowQuestionPreview
 import kotlin.math.max
 
 /**
@@ -233,13 +236,26 @@ internal fun rememberGlobalWaitingEntries(app: AppModel): Pair<List<WaitingReque
     return entries to hostStates
 }
 
-/** The entry as a page that can answer it sees it. */
-internal fun WaitingRequestEntry.answerable(id: String = this.id): AnswerableItem = AnswerableItem(
-    id = id,
-    group = needItem.id,
-    loading = isPlaceholder,
-    answeredHere = ::answeredHere,
-)
+/** The entry as a page that can answer it sees it, naming a task's current step after a tab. */
+internal fun WaitingRequestEntry.answerable(
+    id: String = this.id,
+    snapshot: RequestStore.Snapshot? = null,
+): AnswerableItem {
+    val taskKind = needItem.kind as? NeedItem.Kind.Task
+    val needKey = if (taskKind != null && snapshot != null) {
+        needItem.taskNeed(snapshot.taskViewFor(host.id, taskKind.task.id))?.let(::taskNeedKey)
+    } else {
+        null
+    }
+    val itemId = if (taskKind != null && snapshot != null) "$id\t${needKey.orEmpty()}" else id
+    val waitingOnTaskView = taskKind != null && snapshot != null && needKey == null
+    return AnswerableItem(
+        id = itemId,
+        group = needItem.id,
+        loading = isPlaceholder || waitingOnTaskView,
+        answeredHere = ::answeredHere,
+    )
+}
 
 /** Orders sheet entries according to an optional Inbox order, dropping any entries no longer waiting. */
 internal fun orderSheetEntries(
@@ -514,7 +530,10 @@ internal fun RequestSheetHost(
         val shownEntry = entries.firstOrNull { it.id == shownId }.takeIf { pagedIds != entryIds }
             ?: entries[pagerState.currentPage.coerceIn(0, entries.lastIndex)]
         SideEffect { pagedIds = entryIds }
-        pause.show(shownEntry.answerable(), waiting = entryIds)
+        pause.show(
+            item = shownEntry.answerable(snapshot = requestSnapshot),
+            waiting = entries.map { it.answerable(snapshot = requestSnapshot).id },
+        )
         val pauseView = pause.view()
         AnnounceItemByItself(pauseView, waitingEntrySummaryLine(shownEntry, requestSnapshot))
 
@@ -577,7 +596,10 @@ internal fun RequestSheetHost(
                             snapshot = requestSnapshot,
                             onOpen = {
                                 app.requests.closeSheet()
-                                onNavigate(entry.needItem.openRoute(hostStates))
+                                val taskView = (entry.needItem.kind as? NeedItem.Kind.Task)?.let {
+                                    requestSnapshot.taskViewFor(entry.host.id, it.task.id)
+                                }
+                                onNavigate(entry.needItem.openRoute(hostStates, taskView))
                             },
                             onOpenRoutine = { routineId ->
                                 app.requests.closeSheet()
@@ -1020,103 +1042,145 @@ private fun RequestSheetPage(
                         val need = item.taskNeed(view)
                         var busy by remember(kind.task.id) { mutableStateOf(false) }
                         var taskError by remember(kind.task.id) { mutableStateOf<String?>(null) }
-
-                        Row(
-                            verticalAlignment = Alignment.Top,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            KettuIconView(icon = KettuIcon.Review, size = 16.dp, tint = colors.attDot)
-                            Text(
-                                text = taskNeedSummaryLine(need, view, kind.task, connected),
-                                style = KettuType.rowTitle.copy(fontSize = 14.5.sp),
-                                color = colors.ink,
-                            )
+                        val askingQuestion = (need as? TaskNeed.Asking)?.question?.takeIf { it.isNotBlank() }
+                            ?: if (need == null) kind.task.askingQuestionStep?.question?.takeIf { it.isNotBlank() } else null
+                        val askingStepName = when {
+                            need is TaskNeed.Asking -> {
+                                val localeKey = if (KettuStrings.isChinese()) "zh-CN" else "en"
+                                view?.workflow?.stepName(need.stepId, localeKey)
+                                    ?: kind.task.steps.firstOrNull { it.id == need.stepId }?.name
+                                    ?: need.stepId
+                            }
+                            askingQuestion != null -> kind.task.askingQuestionStep?.name.orEmpty()
+                            else -> ""
                         }
 
-                        when (need) {
-                            is TaskNeed.Review -> {
-                                AnswerRow {
-                                    KettuButton(
-                                        text = KettuStrings.t("Approve"),
-                                        style = KettuButtonStyle.Primary,
-                                        enabled = connected && !busy,
-                                        onClick = {
-                                            busy = true
-                                            taskError = null
-                                            scope.launch {
-                                                item.host.answers.givenHere(entry.id) {
-                                                    runCatching {
-                                                        item.host.client.reviewRound(
-                                                            taskId = kind.task.id,
-                                                            roundId = need.roundId,
-                                                            approve = true,
-                                                            note = null,
-                                                        )
-                                                    }
-                                                }.onSuccess {
-                                                    item.host.scheduleRefresh()
-                                                    onAnswered()
-                                                }.onFailure {
-                                                    taskError = it.message ?: KettuStrings.t("Could not approve step")
-                                                }
-                                                busy = false
-                                            }
-                                        },
-                                        modifier = Modifier.mainAnswer().weight(1f),
-                                    )
-                                    KettuButton(
-                                        text = KettuStrings.t("Open task"),
-                                        style = KettuButtonStyle.Subtle,
-                                        onClick = onOpen,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                }
-                            }
-                            is TaskNeed.Stuck -> {
-                                AnswerRow {
-                                    KettuButton(
-                                        text = KettuStrings.t("Retry step"),
-                                        style = KettuButtonStyle.Primary,
-                                        enabled = connected && !busy,
-                                        onClick = {
-                                            busy = true
-                                            taskError = null
-                                            scope.launch {
-                                                item.host.answers.givenHere(entry.id) {
-                                                    runCatching {
-                                                        item.host.client.retryStep(
-                                                            taskId = kind.task.id,
-                                                            stepId = need.stepId,
-                                                            note = null,
-                                                        )
-                                                    }
-                                                }.onSuccess {
-                                                    item.host.scheduleRefresh()
-                                                    onAnswered()
-                                                }.onFailure {
-                                                    taskError = it.message ?: KettuStrings.t("Could not retry step")
-                                                }
-                                                busy = false
-                                            }
-                                        },
-                                        modifier = Modifier.mainAnswer().weight(1f),
-                                    )
-                                    KettuButton(
-                                        text = KettuStrings.t("Open task"),
-                                        style = KettuButtonStyle.Subtle,
-                                        onClick = onOpen,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                }
-                            }
-                            else -> {
-                                KettuButton(
-                                    text = KettuStrings.t("Open task"),
-                                    icon = KettuIcon.External,
-                                    style = KettuButtonStyle.Primary,
-                                    onClick = onOpen,
-                                    modifier = Modifier.fillMaxWidth(),
+                        if (askingQuestion != null) {
+                            Row(
+                                verticalAlignment = Alignment.Top,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                KettuIconView(icon = KettuIcon.ChatQuestion, size = 16.dp, tint = colors.attDot)
+                                Text(
+                                    text = if (askingStepName.isNotBlank()) {
+                                        KettuStrings.tf("Waiting for you · %@ (step)", askingStepName)
+                                    } else {
+                                        KettuStrings.t("Waiting for you (step)")
+                                    },
+                                    style = KettuType.rowTitle.copy(fontSize = 14.5.sp),
+                                    color = colors.ink,
                                 )
+                            }
+                            KettuMarkdown(
+                                markdown = askingQuestion,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            KettuButton(
+                                text = KettuStrings.t("Open session to reply"),
+                                icon = KettuIcon.Chat,
+                                style = KettuButtonStyle.Primary,
+                                maxLines = Int.MAX_VALUE,
+                                onClick = onOpen,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        } else {
+                            Row(
+                                verticalAlignment = Alignment.Top,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                KettuIconView(icon = KettuIcon.Review, size = 16.dp, tint = colors.attDot)
+                                Text(
+                                    text = taskNeedSummaryLine(need, view, kind.task, connected),
+                                    style = KettuType.rowTitle.copy(fontSize = 14.5.sp),
+                                    color = colors.ink,
+                                )
+                            }
+
+                            when (need) {
+                                is TaskNeed.Review -> {
+                                    AnswerRow {
+                                        KettuButton(
+                                            text = KettuStrings.t("Approve"),
+                                            style = KettuButtonStyle.Primary,
+                                            enabled = connected && !busy,
+                                            onClick = {
+                                                busy = true
+                                                taskError = null
+                                                scope.launch {
+                                                    item.host.answers.givenHere(entry.id) {
+                                                        runCatching {
+                                                            item.host.client.reviewRound(
+                                                                taskId = kind.task.id,
+                                                                roundId = need.roundId,
+                                                                approve = true,
+                                                                note = null,
+                                                            )
+                                                        }
+                                                    }.onSuccess {
+                                                        item.host.scheduleRefresh()
+                                                        onAnswered()
+                                                    }.onFailure {
+                                                        taskError = it.message ?: KettuStrings.t("Could not approve step")
+                                                    }
+                                                    busy = false
+                                                }
+                                            },
+                                            modifier = Modifier.mainAnswer().weight(1f),
+                                        )
+                                        KettuButton(
+                                            text = KettuStrings.t("Open task"),
+                                            style = KettuButtonStyle.Subtle,
+                                            onClick = onOpen,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
+                                }
+                                is TaskNeed.Stuck -> {
+                                    AnswerRow {
+                                        KettuButton(
+                                            text = KettuStrings.t("Retry step"),
+                                            style = KettuButtonStyle.Primary,
+                                            enabled = connected && !busy,
+                                            onClick = {
+                                                busy = true
+                                                taskError = null
+                                                scope.launch {
+                                                    item.host.answers.givenHere(entry.id) {
+                                                        runCatching {
+                                                            item.host.client.retryStep(
+                                                                taskId = kind.task.id,
+                                                                stepId = need.stepId,
+                                                                note = null,
+                                                            )
+                                                        }
+                                                    }.onSuccess {
+                                                        item.host.scheduleRefresh()
+                                                        onAnswered()
+                                                    }.onFailure {
+                                                        taskError = it.message ?: KettuStrings.t("Could not retry step")
+                                                    }
+                                                    busy = false
+                                                }
+                                            },
+                                            modifier = Modifier.mainAnswer().weight(1f),
+                                        )
+                                        KettuButton(
+                                            text = KettuStrings.t("Open task"),
+                                            style = KettuButtonStyle.Subtle,
+                                            onClick = onOpen,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
+                                }
+                                else -> {
+                                    KettuButton(
+                                        text = KettuStrings.t("Open task"),
+                                        icon = KettuIcon.External,
+                                        style = KettuButtonStyle.Primary,
+                                        onClick = onOpen,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
                             }
                         }
 
@@ -1435,7 +1499,13 @@ internal fun needItemSummaryLine(item: NeedItem, snapshot: RequestStore.Snapshot
 }
 
 internal fun needItemIcon(item: NeedItem, snapshot: RequestStore.Snapshot): KettuIcon {
-    if (item.kind is NeedItem.Kind.Task) return KettuIcon.Review
+    if (item.kind is NeedItem.Kind.Task) {
+        val view = snapshot.taskViewFor(item.host.id, item.kind.task.id)
+        val need = item.taskNeed(view)
+        val hasQuestion = (need as? TaskNeed.Asking)?.question?.isNotBlank() == true ||
+            (need == null && item.kind.task.askingQuestionStep != null)
+        return if (hasQuestion) KettuIcon.ChatQuestion else KettuIcon.Review
+    }
     val sid = item.sessionId ?: return KettuIcon.Clock
     if (snapshot.suggestionFor(item.host.id, sid) != null) return KettuIcon.Workflow
     return snapshot.waitingRequestsFor(item.host.id, sid).firstOrNull()?.let { requestIcon(it) }
@@ -1456,10 +1526,14 @@ internal fun taskNeedSummaryLine(
     return when (need) {
         is TaskNeed.Review -> KettuStrings.tf("%@ is waiting for your review", stepName(need.stepId))
         is TaskNeed.Person -> KettuStrings.tf("Your turn: %@", stepName(need.stepId))
+        is TaskNeed.Asking -> need.question?.takeIf { it.isNotBlank() }?.let(::formatWorkflowQuestionPreview)
+            ?: if (connected) KettuStrings.t("Reading what it waits for…") else KettuStrings.t("Waiting for you (board)")
         is TaskNeed.Stuck -> KettuStrings.tf("%@ is stuck", stepName(need.stepId))
         is TaskNeed.Blocked -> KettuStrings.tf("%@ can’t start", stepName(need.stepId))
         is TaskNeed.EndMerge -> KettuStrings.t("The task’s branch didn’t merge at the end")
-        else -> if (connected) KettuStrings.t("Reading what it waits for…") else KettuStrings.t("Waiting for you (board)")
+        is TaskNeed.CircuitBreaker -> KettuStrings.t("Task paused by circuit breaker")
+        else -> task.askingQuestionStep?.question?.let(::formatWorkflowQuestionPreview)
+            ?: if (connected) KettuStrings.t("Reading what it waits for…") else KettuStrings.t("Waiting for you (board)")
     }
 }
 

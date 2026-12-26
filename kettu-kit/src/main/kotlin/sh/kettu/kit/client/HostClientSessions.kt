@@ -226,6 +226,17 @@ suspend fun HostClient.resumeInterrupted(sessionId: String): Boolean = try {
     if (e.isMethodUnavailable) false else throw e
 }
 
+/** Dismisses the interrupted-by-restart banner on a session (`sessions.dismissInterrupted`). */
+suspend fun HostClient.dismissInterrupted(sessionId: String): Boolean = try {
+    channel.request(
+        "sessions.dismissInterrupted",
+        buildJsonObject { put("sessionId", sessionId) },
+    )
+    true
+} catch (e: HostRpcException) {
+    if (e.isMethodUnavailable) false else throw e
+}
+
 /** Reads `lastTurn.continuesAt` for a rate-limited session directly from `sessions.list` JSON. */
 suspend fun HostClient.sessionContinuesAt(sessionId: String): Double? {
     val raw = channel.request("sessions.list") as? JsonArray ?: return null

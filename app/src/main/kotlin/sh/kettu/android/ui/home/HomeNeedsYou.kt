@@ -31,7 +31,9 @@ import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.app.RoutineRunRef
 import sh.kettu.android.app.SessionRef
 import sh.kettu.android.app.TaskRef
-import sh.kettu.android.app.answerKey
+import sh.kettu.android.app.collectPassedOnBotWorkTokens
+import sh.kettu.android.app.resolveTaskQuestionSessionTarget
+import sh.kettu.android.app.unpassedBotWorkRequests
 import sh.kettu.android.theme.AgentMark
 import sh.kettu.android.theme.KettuType
 import sh.kettu.android.theme.Palette
@@ -46,9 +48,11 @@ import sh.kettu.kit.model.Routine
 import sh.kettu.kit.model.RunStatus
 import sh.kettu.kit.model.SessionOrigin
 import sh.kettu.kit.model.SessionSummary
-import sh.kettu.kit.model.TaskStatus
+import sh.kettu.kit.model.StepState
 import sh.kettu.kit.model.TaskSummary
 import sh.kettu.kit.model.ThreadRequest
+import sh.kettu.kit.model.allTaskStepSessionIds
+import sh.kettu.kit.model.formatWorkflowQuestionPreview
 
 /** Pure host snapshot input used to aggregate Home "Needs you" rows without Android dependencies. */
 internal data class HomeNeedsYouHostData(
@@ -116,16 +120,13 @@ internal data class HomeNeedsYouItem(
  */
 internal object HomeNeedsYouAggregator {
 
-    /** Request ids are told apart within a session only. */
-    private fun requestToken(hostId: String, sessionId: String, request: ThreadRequest): String =
-        "$hostId/$sessionId/${request.answerKey}"
-
     fun aggregate(
         hosts: List<HomeNeedsYouHostData>,
         summaryResolver: ((hostId: String, sessionId: String) -> String?)? = null,
         askedAtResolver: ((hostId: String, sessionId: String) -> Double?)? = null,
         isAnsweredResolver: ((hostId: String, sessionId: String) -> Boolean)? = null,
         taskSummaryResolver: ((hostId: String, task: TaskSummary) -> String?)? = null,
+        taskDestinationResolver: ((hostId: String, task: TaskSummary) -> AppRoute?)? = null,
         /** What a session waits for, also what was answered here a moment ago. */
         waitingResolver: ((hostId: String, sessionId: String) -> List<ThreadRequest>)? = null,
         requestSummary: ((hostId: String, request: ThreadRequest) -> String)? = null,
@@ -133,6 +134,7 @@ internal object HomeNeedsYouAggregator {
         val out = mutableListOf<HomeNeedsYouItem>()
         val seenKeys = HashSet<String>()
         val seenSessions = HashSet<String>()
+        val knownHostIds = hosts.mapTo(HashSet()) { it.hostId }
 
         val botsByHostAndId = hosts.associate { host ->
             host.hostId to LazyListKeyUtils.deduplicateByKey(host.bots) { it.id }.associateBy { it.id }
@@ -156,18 +158,27 @@ internal object HomeNeedsYouAggregator {
         }
 
         // Requests of a Bot's work that its chat shows as well, where they are answered.
-        val passedOn = HashSet<String>()
-        for (host in hosts) {
-            for (session in host.sessions) {
-                if (!session.isBotMain || session.prepared != null || !session.isWaitingUser) continue
-                if (session.archivedAt != null || session.id in host.archivedSessionIds) continue
-                if (resolveBot(host.hostId, session)?.second?.chatForSessionId(session.id)?.archived == true) continue
-                for (request in waitingResolver?.invoke(host.hostId, session.id).orEmpty()) {
-                    if (request !is ThreadRequest.BotWorkRequest) continue
-                    val work = request.entry
-                    passedOn.add(requestToken(work.workHostId ?: host.hostId, work.workSessionId, request))
+        val activeBotChats = buildList {
+            for (host in hosts) {
+                for (session in host.sessions) {
+                    if (!session.isBotMain || session.prepared != null || !session.isWaitingUser) continue
+                    if (session.archivedAt != null || session.id in host.archivedSessionIds) continue
+                    if (resolveBot(host.hostId, session)?.second?.chatForSessionId(session.id)?.archived == true) continue
+                    add(host.hostId to session.id)
+                }
+                for (bot in host.bots) {
+                    val isWaitingBot = bot.needsYouCount > 0 || bot.effectiveStatus == BotStatus.NEEDS_YOU
+                    if (!isWaitingBot) continue
+                    val mainChat = bot.defaultChat
+                    if (mainChat?.archived == true) continue
+                    val mainSid = mainChat?.sessionId ?: bot.mainSessionId ?: continue
+                    if (mainSid in host.archivedSessionIds) continue
+                    add(host.hostId to mainSid)
                 }
             }
+        }
+        val passedOn = collectPassedOnBotWorkTokens(activeBotChats) { hostId, sessionId ->
+            waitingResolver?.invoke(hostId, sessionId).orEmpty()
         }
 
         for (host in hosts) {
@@ -181,9 +192,15 @@ internal object HomeNeedsYouAggregator {
                 session.archivedAt != null || session.id in host.archivedSessionIds
 
             // 1. Regular user & subagent waiting sessions
+            val liveSessionsById = HashMap<String, SessionSummary>(uniqueSessions.size)
+            val waitingSubagentsByParentId = HashSet<String>()
             for (session in uniqueSessions) {
                 if (session.prepared != null || isArchived(session)) continue
                 if (session.isBotMain || session.isBotWork) continue
+                liveSessionsById[session.id] = session
+                if (session.origin == SessionOrigin.SUBAGENT && session.isWaitingUser) {
+                    session.parentId?.let(waitingSubagentsByParentId::add)
+                }
                 if (!session.isWaitingUser) continue
                 if (isAnsweredResolver?.invoke(hostId, session.id) == true) continue
                 val sessionToken = "$hostId/${session.id}"
@@ -213,12 +230,37 @@ internal object HomeNeedsYouAggregator {
 
             // 2. Waiting workflow tasks
             for (task in uniqueTasks) {
-                if (task.archivedAt != null) continue
-                if (task.status != TaskStatus.RUNNING || !task.needsYou) continue
+                val stepSessionIds = allTaskStepSessionIds(task)
+                val stepSessionWaits = stepSessionIds.any { sid ->
+                    liveSessionsById[sid]?.isWaitingUser == true || sid in waitingSubagentsByParentId
+                }
+                val needsYouSteps = task.steps.filter { it.state == StepState.NEEDS_YOU }
+                val hasUnloadedNeedsYouStep = if (needsYouSteps.isEmpty()) {
+                    stepSessionIds.none { it in liveSessionsById }
+                } else {
+                    needsYouSteps.any { step ->
+                        val sid = step.sessionId?.takeIf { it.isNotBlank() }
+                            ?: step.roundSessions?.lastOrNull()?.sessionId?.takeIf { it.isNotBlank() }
+                        sid == null || sid !in liveSessionsById
+                    }
+                }
+                if (!task.hasOwnBlockingTaskNeed(
+                        stepSessionWaits = stepSessionWaits,
+                        hasUnloadedNeedsYouStep = hasUnloadedNeedsYouStep,
+                    )
+                ) {
+                    continue
+                }
                 val key = LazyListKeyUtils.scopedKey("home_needs_task_$hostId", task.id)
                 if (!seenKeys.add(key)) continue
+                val questionPreview = task.askingQuestionStep?.question?.let(::formatWorkflowQuestionPreview)
                 val summary = taskSummaryResolver?.invoke(hostId, task)
+                    ?: questionPreview
                     ?: KettuStrings.t("Needs your attention")
+                val destination = taskDestinationResolver?.invoke(hostId, task)
+                    ?: resolveTaskQuestionSessionTarget(hostId, task, view = null, knownHostIds = knownHostIds)
+                        ?.let { AppRoute.Session(it) }
+                    ?: AppRoute.Task(TaskRef(hostId, task.id))
                 out.add(
                     HomeNeedsYouItem(
                         key = key,
@@ -228,7 +270,7 @@ internal object HomeNeedsYouAggregator {
                         summary = summary,
                         timestampMs = task.updatedAt,
                         kind = HomeNeedsYouItem.Kind.Task(task),
-                        destination = AppRoute.Task(TaskRef(hostId, task.id)),
+                        destination = destination,
                     ),
                 )
             }
@@ -240,7 +282,7 @@ internal object HomeNeedsYouAggregator {
                 if (!session.isWaitingUser) continue
                 if (isAnsweredResolver?.invoke(hostId, session.id) == true) continue
                 val asks = waitingResolver?.invoke(hostId, session.id).orEmpty()
-                val own = asks.filterNot { requestToken(hostId, session.id, it) in passedOn }
+                val own = unpassedBotWorkRequests(hostId, session.id, asks, passedOn)
                 if (asks.isNotEmpty() && own.isEmpty()) continue
                 val sessionToken = "$hostId/${session.id}"
                 if (!seenSessions.add(sessionToken)) continue

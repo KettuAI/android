@@ -42,6 +42,8 @@ import sh.kettu.android.system.AppLockController
 import sh.kettu.android.system.AppUpdateController
 import sh.kettu.android.system.BackgroundTaskHold
 import sh.kettu.android.system.BackgroundWords
+import sh.kettu.android.system.BotReplyCatchUpTracker
+import sh.kettu.android.system.BotWorkKeepAliveCounts
 import sh.kettu.android.system.CachedPendingApproval
 import sh.kettu.android.system.CrashReports
 import sh.kettu.android.system.KeepAlivePolicy
@@ -59,6 +61,7 @@ import sh.kettu.android.system.NoticeWords
 import sh.kettu.android.system.NotificationActionReceiver
 import sh.kettu.android.system.NotificationReplySupport
 import sh.kettu.android.system.PendingWidgetApprovalCache
+import sh.kettu.android.system.SharedPreferencesBotReplyCatchUpStore
 import sh.kettu.android.system.WebRtcPeerSystem
 import sh.kettu.android.theme.AppearanceMode
 import sh.kettu.android.theme.TextSizeStep
@@ -80,7 +83,9 @@ import sh.kettu.android.widget.WidgetSessionItem
 import sh.kettu.android.widget.WidgetSessionsSnapshot
 import sh.kettu.android.widget.WidgetSnapshotStore
 import sh.kettu.android.widget.buildWidgetPlanHostInput
+import sh.kettu.android.ui.files.FileEditorDraftStore
 import sh.kettu.android.ui.newsession.AndroidNewSessionAttachmentStorage
+import sh.kettu.android.ui.session.ThreadMediaCache
 import sh.kettu.android.ui.newsession.NewSessionDrafts
 import sh.kettu.android.widget.resolveWidgetRequest
 import sh.kettu.kit.account.AccountAvatarStore
@@ -248,7 +253,11 @@ data class ExternalNavCommand(
 )
 
 /** A pairing link another app opened: its code, or null for a link without one. */
-data class OpenedPairingLink(val code: String?, val id: Long = System.nanoTime())
+data class OpenedPairingLink(
+    val code: String?,
+    val fromExternalLink: Boolean = false,
+    val id: Long = System.nanoTime(),
+)
 
 /** The account's computers with their state, and what the relay said of them. */
 data class AccountComputerList(val rows: List<AccountComputer>, val relay: AccountHosts)
@@ -322,6 +331,16 @@ class AppModel(val context: Context) {
             }
         },
     )
+    val stoppedWorkflowBanners = StoppedWorkflowBannerStore(
+        object : StoppedWorkflowBannerBackend {
+            override fun readDismissedKeys(): Set<String> =
+                prefs.getStringSet(KEY_DISMISSED_STOPPED_WORKFLOWS, emptySet())?.toSet() ?: emptySet()
+
+            override fun writeDismissedKeys(keys: Set<String>) {
+                prefs.edit().putStringSet(KEY_DISMISSED_STOPPED_WORKFLOWS, HashSet(keys)).apply()
+            }
+        },
+    )
 
     val secureStore = AndroidSecureStore(context)
     private val secretBridge = KeyStoreSecretBridge(secureStore)
@@ -333,6 +352,7 @@ class AppModel(val context: Context) {
     internal val newSessionDrafts = NewSessionDraftStore(File(context.filesDir, "new-session")).let { store ->
         NewSessionDrafts(store, AndroidNewSessionAttachmentStorage(context, store.filesFolder), scope)
     }
+    internal val fileEditorDrafts = FileEditorDraftStore.forContext(context)
     val siteIcons: SiteIconStore = run {
         val validator: (ByteArray) -> Boolean = { bytes ->
             runCatching {
@@ -363,6 +383,8 @@ class AppModel(val context: Context) {
     val lock = AppLockController(context)
     val themeStore = ThemeStore.getInstance(context)
     val notifications = KettuNotificationManager(context, soundManager = themeStore.soundManager)
+    internal val botReplyCatchUp = BotReplyCatchUpTracker(SharedPreferencesBotReplyCatchUpStore(context))
+    private val botCatchUpJobs = HashMap<String, Job>()
     val liveUpdates = LiveUpdatesController(
         context = context,
         scope = scope,
@@ -449,6 +471,10 @@ class AppModel(val context: Context) {
     @Volatile
     private var activeTabStacks: Map<AppSection, List<AppRoute>> = emptyMap()
 
+    /** Monotonic counter incremented whenever the visible tab or route stack changes. */
+    @Volatile
+    private var navigationEpoch: Long = 0L
+
     /** Session awaiting silent parent backfill after a cold-start external launch. */
     @Volatile
     private var pendingBackfillSession: Pair<String, String>? = null
@@ -456,6 +482,7 @@ class AppModel(val context: Context) {
     /** 等待系统浏览器 OAuth 重定向回调的挂起点。 */
     private var pendingOAuthCallback: CompletableDeferred<String>? = null
     private var oauthResumeCancelJob: Job? = null
+    @Volatile private var ignoreNextResumeOAuthCancel: Boolean = false
     private var incomingLinkJob: Job? = null
     private val hostModels = LinkedHashMap<String, HostModel>()
 
@@ -501,6 +528,9 @@ class AppModel(val context: Context) {
         // 启动阶段异步预热会话草稿到内存，避免点击会话转场首帧在主线程同步读盘
         drafts.warmUpAsync()
         newSessionDrafts.store.warmUpAsync()
+        scope.launch(Dispatchers.IO) {
+            ThreadMediaCache.forCacheDir(context.cacheDir).prune()
+        }
         crashReports.install()
         notifications.ensureChannels()
         wireNotificationQuickAnswer()
@@ -638,9 +668,15 @@ class AppModel(val context: Context) {
                 onKeepAliveStoppedByUser()
             }
         }
-        // 当用户切换「允许前需生物识别验证」开关时，立即同步刷新流体云展开卡上的「允许一次」按钮可见性
+        // Refresh widgets and Live Updates whenever app lock or approval verification changes.
+        lock.onAuthFailure = { failure -> showToast(failure.message) }
         scope.launch {
             lock.confirmApprovals.drop(1).collect {
+                syncWidgetsAndLiveNotifications()
+            }
+        }
+        scope.launch {
+            lock.lockApp.drop(1).collect {
                 syncWidgetsAndLiveNotifications()
             }
         }
@@ -663,11 +699,17 @@ class AppModel(val context: Context) {
                 HostAttention.Kind.ROUTINE_ENDED -> choices.routines
             }
             if (!wanted || attention.sessionId in choices.muted) return@launch
-            if (foregroundState.isInForeground() && host.isShowing(attention.sessionId)) return@launch
             val summary = host.sessionSummary(attention.sessionId)
+            val isReplyAttention = attention.kind == HostAttention.Kind.TURN_ENDED ||
+                attention.kind == HostAttention.Kind.ERROR
+            if (foregroundState.isInForeground() && host.isShowing(attention.sessionId)) {
+                if (isReplyAttention) botReplyCatchUp.markLiveNotified(host.id, attention.sessionId, summary)
+                return@launch
+            }
             if (attention.kind == HostAttention.Kind.TURN_ENDED &&
                 summary != null && summary.attention != SessionAttention.UNREAD
             ) {
+                botReplyCatchUp.markLiveNotified(host.id, attention.sessionId, summary)
                 return@launch
             }
             val hostName = host.state.value.name
@@ -677,12 +719,19 @@ class AppModel(val context: Context) {
             if (attention.kind == HostAttention.Kind.PERMISSION) {
                 val waitingReqs = requests.state.value
                     .waitingRequestsFor(host.id, attention.sessionId, host.answers.of(attention.sessionId))
-                val cachedDestructiveReq = waitingReqs
-                    .filterIsInstance<ThreadRequest.Permission>()
-                    .firstOrNull { resolvePermissionRisk(it.permission, it.tool.toolKind) == PermissionRisk.DESTRUCTIVE }
-                val cachedQuestionReq = waitingReqs
-                    .filterIsInstance<ThreadRequest.Questions>()
-                    .firstOrNull()
+                val isQuestionNotice = NotificationReplySupport.isQuestionAttention(attention)
+                val cachedDestructiveReq = if (isQuestionNotice) {
+                    null
+                } else {
+                    waitingReqs
+                        .filterIsInstance<ThreadRequest.Permission>()
+                        .firstOrNull { resolvePermissionRisk(it.permission, it.tool.toolKind) == PermissionRisk.DESTRUCTIVE }
+                }
+                val cachedQuestionReq = if (isQuestionNotice) {
+                    NotificationReplySupport.matchAttentionQuestion(attention, waitingReqs)
+                } else {
+                    null
+                }
                 val questionSpec = cachedQuestionReq?.let {
                     NotificationReplySupport.fromPendingQuestions(it.permission.requestId, it.questions)
                 }
@@ -704,6 +753,19 @@ class AppModel(val context: Context) {
                     livePendingApprovalsByKey[approvalKey] = approval
                     syncWidgetsAndLiveNotifications()
                 }
+                val pendingQuestion = if (isQuestionNotice && questionSpec == null) {
+                    KettuNotificationManager.PendingQuestionNotice(
+                        attention = attention,
+                        hostName = hostName,
+                        sessionTitle = words.title,
+                        summary = cleanBody.orEmpty(),
+                        details = choices.details,
+                        agentName = agentName,
+                        soundScenario = soundScenario,
+                    )
+                } else {
+                    null
+                }
                 notifications.showApprovalNotification(
                     hostId = host.id,
                     hostName = hostName,
@@ -713,13 +775,14 @@ class AppModel(val context: Context) {
                     sentText = attention.body.trim(),
                     allowOnce = effectiveAllowOnce,
                     details = choices.details,
-                    requireBiometricForAllow = lock.confirmApprovals.value,
+                    requireBiometricForAllow = lock.requiresUnlockToAllowExternally,
                     isDestructive = isDestructive,
                     denyRequestId = denyRequestId,
                     agentName = agentName,
                     questionSpec = questionSpec,
                     soundScenario = soundScenario,
                     kept = approval,
+                    pendingQuestion = pendingQuestion,
                 )
             } else {
                 notifications.showSessionNotification(
@@ -734,8 +797,99 @@ class AppModel(val context: Context) {
                     soundScenario = soundScenario,
                     backgroundTasks = BackgroundWords.left(attention, summary),
                 )
+                if (isReplyAttention) {
+                    botReplyCatchUp.markLiveNotified(host.id, attention.sessionId, summary)
+                }
             }
             if (summary != null) notifications.sessionChanged(host.id, summary)
+        }
+    }
+
+    /** Records a live session update already seen elsewhere so reconnect catch-up skips it. */
+    internal fun onLiveSessionSummary(host: HostModel, summary: SessionSummary) {
+        botReplyCatchUp.markSeenOrHandledOnline(host.id, summary)
+    }
+
+    /** Marks a locally opened session as seen for Bot reply catch-up deduplication. */
+    internal fun onSessionSeenForCatchUp(host: HostModel, sessionId: String) {
+        botReplyCatchUp.markSessionSeen(host.id, sessionId, host.sessionSummary(sessionId))
+    }
+
+    /** Marks a locally opened Bot chat as seen for Bot reply catch-up deduplication. */
+    internal fun onBotChatSeen(host: HostModel, botId: String, chatSessionId: String?) {
+        val resolvedSessionId = chatSessionId?.takeIf { it.isNotBlank() }
+            ?: host.state.value.bot(botId)?.let { it.defaultChat?.sessionId ?: it.mainSessionId }
+            ?: return
+        botReplyCatchUp.markSessionSeen(host.id, resolvedSessionId, host.sessionSummary(resolvedSessionId))
+    }
+
+    /** Clears persisted Bot reply catch-up state when a host is removed or forgotten. */
+    internal fun onHostForgottenForCatchUp(hostId: String) {
+        botCatchUpJobs.remove(hostId)?.cancel()
+        botReplyCatchUp.forgetHost(hostId)
+    }
+
+    /**
+     * Reconciles Bot replies after a host connects or reconnects, posting a one-time single or
+     * grouped notification for unseen replies that arrived while disconnected.
+     */
+    internal fun onHostBotRepliesSynced(host: HostModel) {
+        botCatchUpJobs.remove(host.id)?.cancel()
+        botCatchUpJobs[host.id] = scope.launch {
+            val choices = host.notificationChoices()
+            val hostState = host.state.value
+            val snapshots = BotReplyCatchUpTracker.collectSnapshots(
+                sessions = hostState.sessions,
+                bots = hostState.bots,
+                mutedSessionIds = choices.muted.toSet(),
+                shownSessionIds = host.shownSessionIdsSnapshot(),
+                shownBotIds = host.botScreens.shownBotIds,
+                appInForeground = foregroundState.isInForeground(),
+            )
+            val caughtUp = botReplyCatchUp.reconcileOnReconnect(
+                hostId = host.id,
+                snapshots = snapshots,
+                notificationsAllowed = notifications.enabled && notifications.hasPermission(),
+                hostTurnEndedAllowed = choices.turnEnded,
+            )
+            if (caughtUp.isEmpty()) return@launch
+
+            val showsDetails = choices.details && notifications.showLockScreenDetails
+            val fetchedBodies = HashMap<String, String>()
+            if (showsDetails) {
+                for (reply in caughtUp.take(5)) {
+                    val cachedReply = host.sessionOutputs.value[reply.sessionId]?.reply
+                    val text = if (!cachedReply.isNullOrBlank()) {
+                        cachedReply
+                    } else if (host.isOnline) {
+                        kotlinx.coroutines.withTimeoutOrNull(2_000L) {
+                            runCatching { host.client.sessionOutputs(reply.sessionId).reply }.getOrNull()
+                        }
+                    } else {
+                        null
+                    }
+                    if (!text.isNullOrBlank()) {
+                        fetchedBodies[reply.sessionId] = text
+                    }
+                }
+            }
+
+            val plan = BotReplyCatchUpTracker.buildNotificationPlan(
+                hostId = host.id,
+                hostName = hostState.name,
+                replies = caughtUp,
+                fetchedBodiesBySession = fetchedBodies,
+                showsDetails = showsDetails,
+            ) ?: return@launch
+
+            val agentNamesBySession = caughtUp.associate { it.sessionId to hostState.agentName(it.agentId) }
+            notifications.showCaughtUpBotReplies(
+                hostId = host.id,
+                hostName = hostState.name,
+                plan = plan,
+                details = choices.details,
+                agentNamesBySession = agentNamesBySession,
+            )
         }
     }
 
@@ -783,20 +937,71 @@ class AppModel(val context: Context) {
         PendingWidgetApprovalCache.get(hostId, sessionId)?.let {
             if (isRequestGone(it.requestId, waiting)) PendingWidgetApprovalCache.remove(hostId, sessionId)
         }
+        val pendingQuestion = notifications.pendingQuestionNotice(hostId, sessionId)
+        if (pendingQuestion != null) {
+            val matched = NotificationReplySupport.matchAttentionQuestion(pendingQuestion.attention, waiting)
+            if (matched != null) {
+                val questionSpec = NotificationReplySupport.fromPendingQuestions(
+                    matched.permission.requestId,
+                    matched.questions,
+                )
+                val cleanSummary = pendingQuestion.summary.trim().takeIf { it.isNotEmpty() }
+                val approval = LivePendingApproval(
+                    allowOnce = null,
+                    summary = cleanSummary,
+                    isDestructive = false,
+                    denyRequestId = matched.permission.requestId,
+                ).heldTo(waiting)
+                livePendingApprovalsByKey[key] = approval
+                notifications.showApprovalNotification(
+                    hostId = hostId,
+                    hostName = pendingQuestion.hostName,
+                    sessionId = sessionId,
+                    sessionTitle = pendingQuestion.sessionTitle,
+                    summary = pendingQuestion.summary,
+                    sentText = pendingQuestion.attention.body.trim(),
+                    allowOnce = null,
+                    details = pendingQuestion.details,
+                    requireBiometricForAllow = lock.requiresUnlockToAllowExternally,
+                    isDestructive = false,
+                    denyRequestId = matched.permission.requestId,
+                    agentName = pendingQuestion.agentName,
+                    questionSpec = questionSpec,
+                    soundScenario = pendingQuestion.soundScenario,
+                    silent = true,
+                    kept = approval,
+                )
+                host.sessionSummary(sessionId)?.let { notifications.sessionChanged(hostId, it) }
+            }
+        }
         if (isRequestGone(notifications.shownRequestId(hostId, sessionId), waiting)) {
             val summary = host.sessionSummary(sessionId)
             val next = waiting.last()
+            val nextQuestion = next as? ThreadRequest.Questions
+            val nextQuestionSpec = nextQuestion?.let {
+                NotificationReplySupport.fromPendingQuestions(it.permission.requestId, it.questions)
+            }
+            val nextSummary = nextQuestion?.let {
+                NotificationReplySupport.questionPromptSummary(it)?.let { q -> KettuStrings.tf("Asks: %@", q) }
+            } ?: requestHeadline(next)
+            val nextDenyId = when (next) {
+                is ThreadRequest.Permission -> next.permission.requestId
+                is ThreadRequest.Questions -> next.permission.requestId
+                else -> null
+            }
             notifications.showApprovalNotification(
                 hostId = hostId,
                 hostName = host.state.value.name,
                 sessionId = sessionId,
                 sessionTitle = summary?.title.orEmpty(),
-                summary = requestHeadline(next),
+                summary = nextSummary,
                 // Allow is offered by the computer's own notice, or once the request is open.
                 allowOnce = null,
                 details = host.cachedNotificationChoices.details,
-                denyRequestId = (next as? ThreadRequest.Permission)?.permission?.requestId,
+                requireBiometricForAllow = lock.requiresUnlockToAllowExternally,
+                denyRequestId = nextDenyId,
                 agentName = summary?.let { host.state.value.agentName(it.agentId) },
+                questionSpec = nextQuestionSpec,
                 silent = true,
             )
             if (summary != null) notifications.sessionChanged(hostId, summary)
@@ -1025,6 +1230,15 @@ class AppModel(val context: Context) {
             initialNetworkHandle = initialNetwork?.networkHandle,
             initialCellularOnly = initialCellular,
         )
+        val coordinator = NetworkTransitionCoordinator(
+            filter = filter,
+            scope = scope,
+            clockMs = { SystemClock.elapsedRealtime() },
+            onDecision = { decision ->
+                lastCellularOnly = decision.cellularOnly
+                handleNetworkTransition(decision)
+            },
+        )
         runCatching {
             cm.registerDefaultNetworkCallback(
                 object : ConnectivityManager.NetworkCallback() {
@@ -1032,36 +1246,27 @@ class AppModel(val context: Context) {
                         val cellular = runCatching {
                             isCellularOnlyCapabilities(cm.getNetworkCapabilities(network))
                         }.getOrDefault(runCatching { isCellularOnlyNetwork(cm) }.getOrDefault(false))
-                        val decision = filter.onAvailable(
+                        coordinator.onAvailable(
                             networkHandle = network.networkHandle,
                             cellularOnly = cellular,
-                            nowMs = SystemClock.elapsedRealtime(),
                         )
-                        lastCellularOnly = decision.cellularOnly
-                        handleNetworkTransition(decision)
                     }
 
                     override fun onLost(network: Network) {
                         val cellular = runCatching { isCellularOnlyNetwork(cm) }.getOrDefault(false)
-                        val decision = filter.onLost(
+                        coordinator.onLost(
                             networkHandle = network.networkHandle,
                             cellularOnly = cellular,
-                            nowMs = SystemClock.elapsedRealtime(),
                         )
-                        lastCellularOnly = decision.cellularOnly
-                        handleNetworkTransition(decision)
                     }
 
                     override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
                         // 仅当「是否仅蜂窝」状态发生翻转时触发切网通知，避免信号强弱波动引起无意义重探
                         val cellular = isCellularOnlyCapabilities(networkCapabilities)
-                        val decision = filter.onCapabilitiesChanged(
+                        coordinator.onCapabilitiesChanged(
                             networkHandle = network.networkHandle,
                             cellularOnly = cellular,
-                            nowMs = SystemClock.elapsedRealtime(),
                         )
-                        lastCellularOnly = decision.cellularOnly
-                        handleNetworkTransition(decision)
                     }
 
                     override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
@@ -1069,14 +1274,11 @@ class AppModel(val context: Context) {
                             isCellularOnlyCapabilities(cm.getNetworkCapabilities(network))
                         }.getOrDefault(runCatching { isCellularOnlyNetwork(cm) }.getOrDefault(false))
                         val fingerprint = runCatching { linkPropertiesFingerprint(linkProperties) }.getOrNull()
-                        val decision = filter.onLinkPropertiesChanged(
+                        coordinator.onLinkPropertiesChanged(
                             networkHandle = network.networkHandle,
                             linkFingerprint = fingerprint,
                             cellularOnly = cellular,
-                            nowMs = SystemClock.elapsedRealtime(),
                         )
-                        lastCellularOnly = decision.cellularOnly
-                        handleNetworkTransition(decision)
                     }
                 },
             )
@@ -1224,7 +1426,11 @@ class AppModel(val context: Context) {
     }
 
     fun setSection(section: AppSection) {
+        val previous = _state.value.section
         _state.update { it.copy(section = section, computerMenuOpen = false) }
+        if (previous != section) {
+            navigationEpoch += 1L
+        }
     }
 
     fun setHostFilter(hostId: String?) {
@@ -1704,7 +1910,21 @@ class AppModel(val context: Context) {
 
     /** Keeps [AppModel] informed of the active Compose back stacks for warm-launch preservation. */
     fun updateActiveNavigationSnapshot(stacks: Map<AppSection, List<AppRoute>>) {
-        activeTabStacks = stacks.mapValues { it.value.toList() }
+        val next = stacks.mapValues { it.value.toList() }
+        if (next != activeTabStacks) {
+            activeTabStacks = next
+            navigationEpoch += 1L
+        }
+    }
+
+    /** Captures the active tab, top route, and navigation epoch so deferred callbacks stay scoped. */
+    fun currentNavigationPlace(): NavigationPlace {
+        val section = _state.value.section
+        return NavigationPlace(
+            section = section,
+            topRoute = activeTabStacks[section]?.lastOrNull(),
+            epoch = navigationEpoch,
+        )
     }
 
     /**
@@ -1956,6 +2176,7 @@ class AppModel(val context: Context) {
         ensurePreSignInDeviceNamePreserved()
         return account.signIn { authUrl ->
             oauthResumeCancelJob?.cancel()
+            ignoreNextResumeOAuthCancel = false
             val deferred = CompletableDeferred<String>()
             pendingOAuthCallback = deferred
             try {
@@ -2056,16 +2277,26 @@ class AppModel(val context: Context) {
      */
     fun handleIncomingUri(uri: Uri, preferredHostId: String? = null) {
         val str = uri.toString()
-        val scheme = uri.scheme?.lowercase()
-        if (scheme == "sh.kettu.android" || scheme == "sh.kettu.ios" || scheme == "kettu") {
-            val isCallback = uri.host.equals("callback", ignoreCase = true) ||
-                uri.path?.contains("callback", ignoreCase = true) == true ||
-                uri.getQueryParameter("code") != null
-            if (isCallback) {
-                completeOAuthCallbackUri(str)
-                return
+        if (account.isCallbackAddress(str)) {
+            val waiting = pendingOAuthCallback
+            if (waiting != null) {
+                if (account.matchesActiveSignIn(str)) {
+                    completeOAuthCallbackUri(str)
+                } else {
+                    // Do not let an unrelated callback cancel or consume the active sign-in.
+                    ignoreNextResumeOAuthCancel = true
+                }
+            } else {
+                // Process may have restarted while the browser was open; KettuAccount validates state before consuming.
+                scope.launch { account.completeSignIn(str)?.let { _resumedSignIn.value = it } }
             }
+            return
         }
+        // Any other incoming URI bringing the activity forward must not auto-cancel a pending browser sign-in.
+        if (pendingOAuthCallback != null) {
+            ignoreNextResumeOAuthCancel = true
+        }
+        val scheme = uri.scheme?.lowercase()
         if (scheme == "kettu") {
             if (handleShortcutUri(str)) return
             handleKettuDeepLink(str, preferredHostId)
@@ -2075,17 +2306,31 @@ class AppModel(val context: Context) {
             (uri.path == "/pair" || uri.path.orEmpty().startsWith("/pair/"))
         ) {
             val code = uri.encodedFragment?.takeIf { it.isNotEmpty() }
+            val needsConfirm = !code.isNullOrBlank()
             if (_state.value.phase == AppPhase.Welcome) {
                 // The onboarding opens it over its own step, which Back returns to.
-                _state.update { it.copy(openedPairingLink = OpenedPairingLink(code)) }
+                _state.update {
+                    it.copy(
+                        openedPairingLink = OpenedPairingLink(
+                            code = code,
+                            fromExternalLink = needsConfirm,
+                        ),
+                    )
+                }
             } else {
-                navigateTo(AppRoute.Pairing(initialLink = code))
+                navigateTo(
+                    AppRoute.Pairing(
+                        initialLink = code,
+                        confirmExternalLink = needsConfirm,
+                    ),
+                )
             }
         }
     }
 
     private fun completeOAuthCallbackUri(rawUri: String) {
         oauthResumeCancelJob?.cancel()
+        ignoreNextResumeOAuthCancel = false
         val waiting = pendingOAuthCallback
         pendingOAuthCallback = null
         if (waiting == null || !waiting.complete(rawUri)) {
@@ -2094,11 +2339,6 @@ class AppModel(val context: Context) {
     }
 
     private fun handleKettuDeepLink(rawUri: String, preferredHostId: String?) {
-        val parsed = KettuLink.parse(rawUri)
-        if (parsed == KettuLink.OAuthCallback) {
-            completeOAuthCallbackUri(rawUri)
-            return
-        }
         incomingLinkJob?.cancel()
         incomingLinkJob = scope.launch {
             // On cold start from an external link, wait briefly for paired hosts to finish connecting.
@@ -2118,7 +2358,6 @@ class AppModel(val context: Context) {
                     otherAccountHostCount = _state.value.otherAccountHostCount,
                 )
             ) {
-                is KettuLinkResolution.OAuth -> completeOAuthCallbackUri(resolution.rawUri)
                 is KettuLinkResolution.OpenRoute -> {
                     val notice = resolution.noticeKey?.let { key ->
                         val arg = resolution.noticeArg
@@ -2185,6 +2424,10 @@ class AppModel(val context: Context) {
         updater.onActivityResumed()
         apkInstaller.onActivityResumed()
         val pending = pendingOAuthCallback ?: return
+        if (ignoreNextResumeOAuthCancel) {
+            ignoreNextResumeOAuthCancel = false
+            return
+        }
         oauthResumeCancelJob?.cancel()
         oauthResumeCancelJob = scope.launch {
             delay(600L)
@@ -2211,6 +2454,7 @@ class AppModel(val context: Context) {
 
     fun cancelPendingOAuth() {
         oauthResumeCancelJob?.cancel()
+        ignoreNextResumeOAuthCancel = false
         pendingOAuthCallback?.completeExceptionally(SignInCancelledException())
         pendingOAuthCallback = null
     }
@@ -2561,6 +2805,7 @@ class AppModel(val context: Context) {
 
     /** Removes a paired host, clears its offline caches, and unregisters its own relay from probing. */
     fun removeHost(hostId: String) {
+        onHostForgottenForCatchUp(hostId)
         pairingRequests.onHostDropped(hostId)
         requests.removeHost(hostId)
         agentInbox.removeHost(hostId)
@@ -2569,10 +2814,14 @@ class AppModel(val context: Context) {
             it.stopSavingDrafts()
             it.stop()
         }
-        knownHostStore.remove(hostId)
-        deviceCache.remove(hostId)
-        drafts.remove(hostId)
-        newSessionDrafts.store.removeHost(hostId)
+        purgeHostLocalDraftsAndCache(
+            hostId = hostId,
+            knownHostStore = knownHostStore,
+            deviceCache = deviceCache,
+            drafts = drafts,
+            newSessionDraftStore = newSessionDrafts.store,
+            fileEditorDrafts = fileEditorDrafts,
+        )
         val remainingPinnedBots = botPrefsStore.removeHost(hostId)
         taskScreenState.removeHost(hostId)
         val curState = _state.value
@@ -2619,7 +2868,9 @@ class AppModel(val context: Context) {
         val shouldReconcileLive = liveUpdates.hasActiveNotification() ||
             liveUpdateReducer.hasActiveTracking ||
             hostModels.values.any { h ->
-                h.state.value.sessions.any { it.status.isRunning || it.permissionCount > 0 || it.waitsForTasks }
+                val hostState = h.state.value
+                hostState.sessions.any { it.status.isRunning || it.permissionCount > 0 || it.waitsForTasks } ||
+                    KeepAlivePolicy.hasActiveBotWork(hostState.bots, hostState.botRequests)
             }
         hostModels.values.forEach { it.onEnterForeground(forceRefresh = shouldReconcileLive) }
         val hosts = hostModels.values.toList()
@@ -2723,7 +2974,7 @@ class AppModel(val context: Context) {
                     allowOptionId = shown.allowOptionId,
                     summary = shown.summary,
                     isDestructive = shown.isDestructive,
-                    requireBiometricForAllow = lock.confirmApprovals.value,
+                    requireBiometricForAllow = lock.requiresUnlockToAllowExternally,
                 ),
             )
         } else if (s.permissionCount == 0) {
@@ -2796,6 +3047,34 @@ class AppModel(val context: Context) {
         for ((h, s) in liveEligibleWaitingSessions) {
             keepAliveWaitingCountByHost[h.id] = (keepAliveWaitingCountByHost[h.id] ?: 0) + s.permissionCount
         }
+        val keepAliveBotWorkByHost = HashMap<String, BotWorkKeepAliveCounts>()
+        for (h in allHosts) {
+            if (!isHostEligibleForLiveBackground(h)) continue
+            val hostState = h.state.value
+            val localRunningIds = liveEligibleKeepAliveRunningSessions
+                .asSequence()
+                .filter { it.first.id == h.id }
+                .mapTo(HashSet()) { it.second.id }
+            val localWaitingIds = liveEligibleWaitingSessions
+                .asSequence()
+                .filter { it.first.id == h.id }
+                .mapTo(HashSet()) { it.second.id }
+            val localBotOwners = hostState.sessions
+                .asSequence()
+                .mapNotNull { s -> s.bot?.botId?.let { botId -> s.id to botId } }
+                .toMap()
+            val counts = KeepAlivePolicy.countActiveBotWork(
+                bots = hostState.bots,
+                botRequests = hostState.botRequests,
+                localRunningSessionIds = localRunningIds,
+                localWaitingSessionIds = localWaitingIds,
+                localBotSessionOwners = localBotOwners,
+            )
+            if (counts.total > 0) {
+                keepAliveBotWorkByHost[h.id] = counts
+            }
+        }
+        val liveEligibleTotalBotWork = keepAliveBotWorkByHost.values.sumOf { it.total }
         val snapshots = ArrayList<LiveSessionSnapshot>()
         val presentKeys = LinkedHashSet<String>()
         val waitingKeys = LinkedHashSet<String>()
@@ -2905,6 +3184,7 @@ class AppModel(val context: Context) {
                 hostEligible = hostEligible,
                 manuallyStopped = manuallyStopped,
                 holdsForBackgroundTasks = h.id in backgroundHoldHosts,
+                hostActiveBotWork = keepAliveBotWorkByHost[h.id]?.total ?: 0,
             )
             if (!hostKeepAlive && !appInForeground) releasedHosts += h.id
             h.setBackgroundKeepAlive(hostKeepAlive)
@@ -2939,7 +3219,7 @@ class AppModel(val context: Context) {
                     appInForeground = appInForeground,
                     showLockScreenDetails = notifications.showLockScreenDetails,
                     nowMs = nowMs,
-                    requireBiometricForAllow = lock.confirmApprovals.value,
+                    requireBiometricForAllow = lock.requiresUnlockToAllowExternally,
                     releasedHosts = releasedHosts,
                 )
             } else {
@@ -2978,6 +3258,7 @@ class AppModel(val context: Context) {
                 latestSessionTitle = firstWaiting?.second?.title,
                 latestSummary = firstWaiting?.second?.description,
                 details = firstWaiting?.first?.cachedNotificationChoices?.details ?: true,
+                requireBiometricForAllow = lock.requiresUnlockToAllowExternally,
             )
         }
 
@@ -2994,6 +3275,7 @@ class AppModel(val context: Context) {
             holdsForBackgroundTasks = backgroundHoldHosts.isNotEmpty(),
             waitingRequests = liveEligibleTotalWaiting,
             manuallyStopped = manuallyStopped,
+            activeBotWork = liveEligibleTotalBotWork,
         )
 
         val waitingTasks = allHosts.flatMap { h ->
@@ -3008,20 +3290,24 @@ class AppModel(val context: Context) {
                 .filter { it.running && !it.needsYou && it.archivedAt == null }
                 .map { h to it }
         }
-        val requireBiometricForAllow = lock.confirmApprovals.value
+        val requireUnlockToAllow = lock.requiresUnlockToAllowExternally
+        val showLockScreenDetails = notifications.showLockScreenDetails
         val sessionWidgetItems = (waitingSessions + runningSessions)
             .distinctBy { "${it.first.id}:${it.second.id}" }
             .map { (h, s) ->
                 val planSummary = s.plan
                 val shown = keepWidgetRequest(h, s)
+                val isWaiting = s.permissionCount > 0
+                val showsDetails = h.cachedNotificationChoices.details && showLockScreenDetails
+                val redacted = isWaiting && !showsDetails
                 val reqId = shown.requestId
-                val allowOptId = shown.allowOptionId
-                val summaryText = shown.summary
+                val allowOptId = if (redacted || requireUnlockToAllow) null else shown.allowOptionId
+                val summaryText = if (redacted) "" else shown.summary
                 val isDestructive = shown.isDestructive
                 WidgetSessionItem(
                     title = s.title.orEmpty().ifBlank { KettuStrings.t("Untitled session") },
                     hostName = h.state.value.name,
-                    waiting = s.permissionCount > 0,
+                    waiting = isWaiting,
                     running = s.work == SessionWork.Running,
                     hostId = h.id,
                     sessionId = s.id,
@@ -3033,7 +3319,8 @@ class AppModel(val context: Context) {
                     requestId = reqId,
                     allowOptionId = allowOptId,
                     isDestructive = isDestructive,
-                    requireBiometricForAllow = requireBiometricForAllow,
+                    requireBiometricForAllow = requireUnlockToAllow,
+                    redacted = redacted,
                 )
             }
         val taskWidgetItems = (waitingTasks + runningTasks)
@@ -3308,36 +3595,46 @@ class AppModel(val context: Context) {
         }
     }
 
-    /** Clears a local cache bucket (only local copies; never affects remote sessions or settings). */
-    fun clearCache(kind: String) {
-        when (kind) {
-            "sessions" -> deviceCache.removeAll()
-            "artifacts" -> File(context.cacheDir, "artifacts").deleteRecursively()
-            "favicons" -> {
-                File(context.cacheDir, "image_cache").deleteRecursively()
-                File(context.cacheDir, "favicons").deleteRecursively()
-                scope.launch { SiteIconRegistry.clear() }
+    /** Clears a local cache bucket on Dispatchers.IO without touching remote sessions or active files. */
+    suspend fun clearCache(kind: String): LocalCacheClearResult {
+        val result = withContext(Dispatchers.IO) {
+            clearLocalCaches(
+                kind = kind,
+                cacheDir = context.cacheDir,
+                deviceCache = deviceCache,
+                fileEditorDrafts = fileEditorDrafts,
+                onClearSiteIcons = { scope.launch { SiteIconRegistry.clear() } },
+                protectedPaths = collectDraftProtectedCachePaths(),
+            )
+        }
+        showToast(clearCacheToastMessage(result))
+        return result
+    }
+
+    /** Measures one cache bucket under `cacheDir` (call off the main thread). */
+    fun cacheSizeBytes(kind: String): Long = measureLocalCacheBucketBytes(kind, context.cacheDir)
+
+    /** Measures all Storage screen buckets on Dispatchers.IO so totals match the sum of rows. */
+    suspend fun measureStorageBuckets(): Map<String, Long> = withContext(Dispatchers.IO) {
+        measureAllLocalStorageBytes(context.cacheDir)
+    }
+
+    /** Returns the sum of every Storage screen bucket on Dispatchers.IO. */
+    suspend fun totalStorageBytes(): Long = withContext(Dispatchers.IO) {
+        measureAllLocalStorageBytes(context.cacheDir).values.sum()
+    }
+
+    private fun collectDraftProtectedCachePaths(): Set<String> {
+        val paths = LinkedHashSet<String>()
+        paths.addAll(newSessionDrafts.store.referencedFilePaths())
+        paths.addAll(drafts.referencedFilePaths())
+        val pending = pendingRoute.value
+        if (pending is AppRoute.NewSession) {
+            pending.target.sharedFiles.forEach { sf ->
+                if (sf.path.isNotBlank()) paths.add(sf.path)
             }
         }
-        showToast(KettuStrings.t("Cleared"))
-    }
-
-    fun cacheSizeBytes(kind: String): Long {
-        if (kind == "favicons") {
-            return directoryBytes(File(context.cacheDir, "image_cache")) +
-                directoryBytes(File(context.cacheDir, "favicons"))
-        }
-        val target = when (kind) {
-            "sessions" -> File(context.cacheDir, "kettu_device_cache")
-            "artifacts" -> File(context.cacheDir, "artifacts")
-            else -> File(context.cacheDir, "image_cache")
-        }
-        return directoryBytes(target)
-    }
-
-    private fun directoryBytes(dir: File): Long {
-        if (!dir.exists()) return 0L
-        return dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+        return paths
     }
 
     companion object {
@@ -3352,11 +3649,28 @@ class AppModel(val context: Context) {
         private const val KEY_SHOW_TAB_BAR_LABELS = "showTabBarLabelsV2"
         private const val KEY_TASK_DEFAULT_VIEW_MODE = "taskDefaultViewMode"
         private const val KEY_TASK_VIEW_MODES = "taskViewModes"
+        private const val KEY_DISMISSED_STOPPED_WORKFLOWS = "dismissedStoppedWorkflows"
         private const val OFFLINE_AUTO_HEAL_COOLDOWN_MS = 60_000L
         private const val OFFLINE_AUTO_HEAL_RETRY_COOLDOWN_MS = 15_000L
         private const val COLD_START_LINK_WAIT_MS = 2_500L
         private val PAIRING_HOSTS = setOf("kettu.sh", "app.kettu.sh")
     }
+}
+
+/** Removes all per-host offline caches and persisted drafts when a computer is removed. */
+internal fun purgeHostLocalDraftsAndCache(
+    hostId: String,
+    knownHostStore: KnownHostStore,
+    deviceCache: DeviceCache,
+    drafts: DraftStore,
+    newSessionDraftStore: NewSessionDraftStore,
+    fileEditorDrafts: FileEditorDraftStore,
+) {
+    knownHostStore.remove(hostId)
+    deviceCache.remove(hostId)
+    drafts.remove(hostId)
+    newSessionDraftStore.removeHost(hostId)
+    fileEditorDrafts.removeHost(hostId)
 }
 
 private fun AppSection.toExternalTab(): ExternalNavTab = when (this) {
@@ -3662,3 +3976,21 @@ internal class AppForegroundState(
         hasForegroundActivity = false
     }
 }
+
+/** Snapshot of the currently showing tab, top route, and navigation generation. */
+data class NavigationPlace(
+    val section: AppSection,
+    val topRoute: AppRoute?,
+    val epoch: Long = 0L,
+)
+
+/**
+ * Returns true only when an async action started from [origin] is still looking at that exact
+ * place (same tab, same top route, no intervening navigation) and its originating page or sheet
+ * is still active ([originStillShowing]).
+ */
+internal fun shouldApplyDeferredNavigation(
+    origin: NavigationPlace,
+    current: NavigationPlace,
+    originStillShowing: Boolean = true,
+): Boolean = originStillShowing && origin == current

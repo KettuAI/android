@@ -258,6 +258,7 @@ fun ComputerLiveScreen(
                             KettuSwitch(
                                 checked = computerUseEnabled == true,
                                 enabled = !togglingSetting,
+                                label = KettuStrings.tf("Computer use on %@", hostUi.name),
                                 onCheckedChange = { next ->
                                     togglingSetting = true
                                     scope.launch {

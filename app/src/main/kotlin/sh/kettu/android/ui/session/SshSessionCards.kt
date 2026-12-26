@@ -62,6 +62,7 @@ import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuSegmentedControl
 import sh.kettu.android.ui.common.KettuSwitch
+import sh.kettu.android.ui.common.kettuSwitchRow
 import sh.kettu.kit.model.SshAccessEntry
 import sh.kettu.kit.model.SshAccessLevel
 import sh.kettu.kit.model.SshAccessOutcome
@@ -832,7 +833,7 @@ internal fun SshExecDockBody(
     var canaryMenuOpen by remember(entry.id) { mutableStateOf(false) }
 
     val primaryLabel = when {
-        canCanary && canary -> KettuStrings.tf("Run canary on %@", canaryAlias)
+        canCanary && canary -> KettuStrings.tf("Run canary on %@", visibleRequestText(canaryAlias))
         entry.targets.size > 1 -> KettuStrings.tf("Run on all %lld servers", entry.targets.size)
         else -> KettuStrings.t("Run SSH command action")
     }
@@ -874,7 +875,13 @@ internal fun SshExecDockBody(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .kettuSwitchRow(
+                                checked = canary,
+                                enabled = enabled,
+                                onCheckedChange = { canary = it },
+                            ),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
@@ -888,6 +895,7 @@ internal fun SshExecDockBody(
                             checked = canary,
                             onCheckedChange = { canary = it },
                             enabled = enabled,
+                            decorative = true,
                         )
                     }
                     if (canary) {

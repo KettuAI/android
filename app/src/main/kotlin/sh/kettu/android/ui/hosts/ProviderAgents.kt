@@ -213,7 +213,7 @@ internal fun ProviderAgentsSection(
                                 )
                             }
                         }
-                        KettuSwitch(checked = on, enabled = enabled, onCheckedChange = { use(listOf(agent), it) })
+                        KettuSwitch(checked = on, enabled = enabled, onCheckedChange = { use(listOf(agent), it) }, decorative = true)
                     }
                 }
             }

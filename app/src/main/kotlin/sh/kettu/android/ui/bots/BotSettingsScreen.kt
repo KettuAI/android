@@ -89,6 +89,7 @@ import sh.kettu.android.ui.common.KettuButton
 import sh.kettu.android.ui.common.KettuButtonStyle
 import sh.kettu.android.ui.common.KettuSegmentedControl
 import sh.kettu.android.ui.common.KettuSwitch
+import sh.kettu.android.ui.common.kettuSwitchRow
 import sh.kettu.android.ui.common.ModalBottomSheet
 import sh.kettu.android.ui.session.SessionBackButton
 import sh.kettu.kit.client.routines
@@ -2170,6 +2171,11 @@ private fun BotWhoCanCallSettingsBlock(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .kettuSwitchRow(
+                        checked = collab.isPrivate,
+                        enabled = isOnline,
+                        onCheckedChange = { priv -> onUpdateCollab(collab.copy(isPrivate = priv)) },
+                    )
                     .padding(horizontal = 14.dp, vertical = 11.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -2182,6 +2188,7 @@ private fun BotWhoCanCallSettingsBlock(
                     checked = collab.isPrivate,
                     enabled = isOnline,
                     onCheckedChange = { priv -> onUpdateCollab(collab.copy(isPrivate = priv)) },
+                    decorative = true,
                 )
             }
 
@@ -2190,6 +2197,11 @@ private fun BotWhoCanCallSettingsBlock(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .kettuSwitchRow(
+                            checked = collab.acceptHandoffs,
+                            enabled = isOnline,
+                            onCheckedChange = { onUpdateCollab(collab.copy(acceptHandoffs = it)) },
+                        )
                         .padding(horizontal = 14.dp, vertical = 11.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -2202,6 +2214,7 @@ private fun BotWhoCanCallSettingsBlock(
                         checked = collab.acceptHandoffs,
                         enabled = isOnline,
                         onCheckedChange = { onUpdateCollab(collab.copy(acceptHandoffs = it)) },
+                        decorative = true,
                     )
                 }
             }
@@ -2303,6 +2316,11 @@ private fun BotSwitchRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .kettuSwitchRow(
+                checked = checked,
+                enabled = enabled,
+                onCheckedChange = onCheckedChange,
+            )
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -2313,7 +2331,7 @@ private fun BotSwitchRow(
             color = colors.ink,
             modifier = Modifier.weight(1f),
         )
-        KettuSwitch(checked = checked, enabled = enabled, onCheckedChange = onCheckedChange)
+        KettuSwitch(checked = checked, enabled = enabled, onCheckedChange = onCheckedChange, decorative = true)
     }
 }
 

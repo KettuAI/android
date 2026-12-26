@@ -58,7 +58,7 @@ import sh.kettu.kit.model.WorktreeInspection
 // ============================================================================
 
 /** True when the connected host predates the requested RPC method. */
-internal val HostRpcException.isMethodUnavailable: Boolean
+val HostRpcException.isMethodUnavailable: Boolean
     get() = code == "unknown_method" || code == "method_not_found"
 
 // ----------------------------------------------------------------------------

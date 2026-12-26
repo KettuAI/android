@@ -1,5 +1,7 @@
 package sh.kettu.kit.client
 
+import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -10,6 +12,7 @@ import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.put
 import sh.kettu.kit.core.HostRpcException
 import sh.kettu.kit.core.str
+import sh.kettu.kit.model.CircuitBreakerKind
 import sh.kettu.kit.model.ConfigValue
 import sh.kettu.kit.model.ModelJson
 import sh.kettu.kit.model.PinScope
@@ -25,12 +28,16 @@ import sh.kettu.kit.model.TaskStart
 import sh.kettu.kit.model.TaskSummary
 import sh.kettu.kit.model.TaskView
 import sh.kettu.kit.model.TaskWorktreeRemoved
+import sh.kettu.kit.model.WorkflowContinueAction
 import sh.kettu.kit.model.WorkflowEntry
 import sh.kettu.kit.model.WorkflowFile
+import sh.kettu.kit.model.WorkflowHostCapabilities
 import sh.kettu.kit.model.WorkflowRefresh
 import sh.kettu.kit.model.WorkflowSettings
 import sh.kettu.kit.model.WorkflowSuggestion
+import sh.kettu.kit.model.WorkflowTaskInterruption
 import sh.kettu.kit.model.WorktreeInspection
+import sh.kettu.kit.model.resolveWorkflowTaskInterruption
 
 // ============================================================================
 // Workflow Tasks、Workflow 库、Workflow Suggestions 与 Routines RPC
@@ -85,6 +92,178 @@ suspend fun HostClient.retryStep(
     put("stepId", stepId)
     if (note != null) put("note", note)
 })
+
+suspend fun HostClient.reopenRound(
+    taskId: String,
+    roundId: String,
+    note: String? = null,
+): TaskView = call("tasks.reopenRound", buildJsonObject {
+    put("taskId", taskId)
+    put("roundId", roundId)
+    if (note != null) put("note", note)
+})
+
+suspend fun HostClient.retriggerStep(
+    taskId: String,
+    stepId: String,
+    text: String? = null,
+    requestId: String? = null,
+): TaskView = call("tasks.retriggerStep", buildJsonObject {
+    put("taskId", taskId)
+    put("stepId", stepId)
+    if (text != null) put("text", text)
+    if (requestId != null) put("requestId", requestId)
+})
+
+suspend fun HostClient.extendCircuitBreaker(
+    taskId: String,
+    addRounds: Int? = null,
+    addDurationMinutes: Int? = null,
+    unlimited: Boolean? = null,
+    note: String? = null,
+): TaskView = call("tasks.extendCircuitBreaker", buildJsonObject {
+    put("taskId", taskId)
+    if (addRounds != null) put("addRounds", addRounds)
+    if (addDurationMinutes != null) put("addDurationMinutes", addDurationMinutes)
+    if (unlimited != null) put("unlimited", unlimited)
+    if (note != null) put("note", note)
+})
+
+/** Outcome of attempting to continue an interrupted/stopped workflow task. */
+sealed interface WorkflowContinueOutcome {
+    /** The recovery RPC succeeded and returned the updated task view. */
+    data class Continued(val view: TaskView) : WorkflowContinueOutcome
+
+    /**
+     * The task state already changed elsewhere (or `tasks.retry` returned `conflict`), so no
+     * destructive re-run was sent; callers should adopt [view] and notify neutrally.
+     */
+    data class AlreadyContinued(val view: TaskView?) : WorkflowContinueOutcome
+
+    /** The connected computer predates [method] and cannot perform this action. */
+    data class MethodUnsupported(val method: String) : WorkflowContinueOutcome
+
+    /** Network/RPC error before or during continuation (no destructive RPC was sent if the pre-read failed). */
+    data class Failed(val message: String?) : WorkflowContinueOutcome
+}
+
+/**
+ * Safely continues an interrupted/stopped workflow task:
+ * - For `REOPEN_ROUND` and `RETRIGGER_STEP` (which are not conflict-guarded on the host and would
+ *   stop running downstream work if triggered on a stale card), re-reads `tasks.get` first and
+ *   sends the RPC only when the interruption kind, step, and round are unchanged.
+ * - For `RETRY_STEP`, treats a host `conflict` error as [WorkflowContinueOutcome.AlreadyContinued]
+ *   instead of an error.
+ */
+suspend fun HostClient.continueInterruptedWorkflow(
+    interruption: WorkflowTaskInterruption,
+    hostVersion: String?,
+    localeKey: String = "en",
+    unsupportedMethods: Set<String> = emptySet(),
+    note: String? = null,
+    unlimited: Boolean = false,
+    requestIdProvider: () -> String = { UUID.randomUUID().toString() },
+): WorkflowContinueOutcome {
+    val action = interruption.continueAction ?: return WorkflowContinueOutcome.MethodUnsupported("")
+    val cleanNote = note?.trim()?.ifEmpty { null }
+
+    if (action == WorkflowContinueAction.REOPEN_ROUND || action == WorkflowContinueAction.RETRIGGER_STEP) {
+        val freshView = try {
+            task(interruption.taskId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            return WorkflowContinueOutcome.Failed(e.message)
+        }
+        val freshInterruption = resolveWorkflowTaskInterruption(
+            summary = freshView.summary,
+            view = freshView,
+            hostVersion = hostVersion,
+            localeKey = localeKey,
+            unsupportedMethods = unsupportedMethods,
+        )
+        val unchanged = freshInterruption != null &&
+            freshInterruption.kind == interruption.kind &&
+            freshInterruption.stepId == interruption.stepId &&
+            freshInterruption.roundId == interruption.roundId
+        if (!unchanged) {
+            return WorkflowContinueOutcome.AlreadyContinued(freshView)
+        }
+    }
+
+    return try {
+        val updated = when (action) {
+            WorkflowContinueAction.RETRY_STEP -> retryStep(
+                taskId = interruption.taskId,
+                stepId = interruption.stepId,
+                note = cleanNote,
+            )
+            WorkflowContinueAction.REOPEN_ROUND -> {
+                val roundId = interruption.roundId
+                    ?: return WorkflowContinueOutcome.Failed(null)
+                reopenRound(
+                    taskId = interruption.taskId,
+                    roundId = roundId,
+                    note = cleanNote,
+                )
+            }
+            WorkflowContinueAction.RETRIGGER_STEP -> {
+                val requestId = if (WorkflowHostCapabilities.supportsRetriggerRequestId(hostVersion)) {
+                    requestIdProvider()
+                } else {
+                    null
+                }
+                retriggerStep(
+                    taskId = interruption.taskId,
+                    stepId = interruption.stepId,
+                    text = cleanNote,
+                    requestId = requestId,
+                )
+            }
+            WorkflowContinueAction.EXTEND_CIRCUIT_BREAKER -> {
+                if (unlimited) {
+                    extendCircuitBreaker(
+                        taskId = interruption.taskId,
+                        unlimited = true,
+                        note = cleanNote,
+                    )
+                } else if (interruption.circuitBreakerNeed?.reason == CircuitBreakerKind.MAX_DURATION) {
+                    extendCircuitBreaker(
+                        taskId = interruption.taskId,
+                        addDurationMinutes = WorkflowHostCapabilities.DEFAULT_EXTEND_DURATION_MINUTES,
+                        note = cleanNote,
+                    )
+                } else {
+                    extendCircuitBreaker(
+                        taskId = interruption.taskId,
+                        addRounds = WorkflowHostCapabilities.DEFAULT_EXTEND_ROUNDS,
+                        note = cleanNote,
+                    )
+                }
+            }
+        }
+        WorkflowContinueOutcome.Continued(updated)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: HostRpcException) {
+        when {
+            e.isMethodUnavailable -> WorkflowContinueOutcome.MethodUnsupported(action.rpcMethod)
+            action == WorkflowContinueAction.RETRY_STEP && e.code == "conflict" -> {
+                val fresh = try {
+                    task(interruption.taskId)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    null
+                }
+                WorkflowContinueOutcome.AlreadyContinued(fresh)
+            }
+            else -> WorkflowContinueOutcome.Failed(e.message)
+        }
+    } catch (e: Throwable) {
+        WorkflowContinueOutcome.Failed(e.message)
+    }
+}
 
 suspend fun HostClient.cancelTask(taskId: String): TaskView =
     call("tasks.cancel", buildJsonObject { put("taskId", taskId) })

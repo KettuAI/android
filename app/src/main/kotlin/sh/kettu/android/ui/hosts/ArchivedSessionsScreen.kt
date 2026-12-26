@@ -85,6 +85,7 @@ import sh.kettu.android.ui.common.ProjectIconMark
 import sh.kettu.android.ui.common.SessionIdCopyActions
 import sh.kettu.android.ui.common.SwipeRevealRow
 import sh.kettu.android.ui.common.SwipeRowAction
+import sh.kettu.android.ui.common.swipeRevealSemantics
 import sh.kettu.android.ui.common.copySessionIdToClipboard
 import sh.kettu.android.ui.common.dustAnchor
 import sh.kettu.android.ui.home.SessionAgentBubble
@@ -915,6 +916,7 @@ private fun ArchivedSessionRowItem(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .swipeRevealSemantics()
                         .combinedClickable(
                             onClick = {
                                 if (isRevealed || openedSwipeKey != null) {

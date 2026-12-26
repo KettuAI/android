@@ -78,6 +78,16 @@ class NewSessionDraftStore(
 
     fun read(id: String): NewSessionDraft? = synchronized(lock) { drafts.firstOrNull { it.id == id } }
 
+    /** Returns all local attachment paths currently referenced by non-empty new-session drafts. */
+    fun referencedFilePaths(): Set<String> = synchronized(lock) {
+        drafts.asSequence()
+            .filterNot { it.isEmpty }
+            .flatMap { it.files.asSequence() }
+            .map { it.path }
+            .filter { it.isNotBlank() }
+            .toSet()
+    }
+
     /**
      * The draft changed last that belongs where a page opens: on any computer when [hostId] is null,
      * in any project unless [projectPath] or [noProject] asks for one place.

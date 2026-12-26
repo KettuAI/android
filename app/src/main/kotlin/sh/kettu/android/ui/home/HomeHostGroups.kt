@@ -52,6 +52,8 @@ import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
@@ -75,7 +77,9 @@ import sh.kettu.android.theme.tabular
 import sh.kettu.android.ui.common.DropdownMenu
 import sh.kettu.android.ui.common.HostLinkVisual
 import sh.kettu.android.ui.common.KettuHaptics
+import sh.kettu.android.ui.common.LocalSwipeRevealActions
 import sh.kettu.android.ui.common.kettuShadow
+import sh.kettu.android.ui.common.mergeSwipeAccessibilityActions
 import sh.kettu.android.ui.common.quantizedCyclePhase
 import sh.kettu.android.ui.common.remember30FpsTimeMsState
 import sh.kettu.android.ui.common.rememberKettuHaptics
@@ -786,6 +790,71 @@ private fun sortLabel(sort: HomeProjectSort): String = when (sort) {
 // 方案 H1：桌面同款轻主机分组头与组内空态提示
 // ============================================================================
 
+internal enum class HomeHostSectionTail {
+    COLLAPSED,
+    EMPTY_OR_OFFLINE_HINT,
+    DRILLDOWN_PROJECT,
+}
+
+@Immutable
+internal data class HomeHostHeaderSpacingMetrics(
+    val outerTopGap: Dp,
+    val minRowHeight: Dp,
+    val contentTopPadding: Dp,
+    val contentBottomPadding: Dp,
+)
+
+/**
+ * Shared spacing contract for grouped computer sections on Home.
+ *
+ * Keeping the inter-computer gap outside the header's `heightIn(min = 36.dp)` row prevents the
+ * minimum height constraint from absorbing asymmetric top padding on subsequent headers, so
+ * visual spacing between computers stays uniform across first/subsequent, collapsed, populated,
+ * empty, and offline sections at every font scale.
+ */
+internal object HomeHostSectionSpacing {
+    val SECTION_TOP_GAP: Dp = 10.dp
+    val HEADER_MIN_HEIGHT: Dp = 36.dp
+    val HEADER_VERTICAL_PADDING: Dp = 9.dp
+    val NOTE_TOP_PADDING: Dp = 4.dp
+    val NOTE_BOTTOM_PADDING: Dp = 9.dp
+    val DRILLDOWN_ROW_VERTICAL_PADDING: Dp = 10.dp
+
+    fun headerMetrics(isFirst: Boolean): HomeHostHeaderSpacingMetrics = HomeHostHeaderSpacingMetrics(
+        outerTopGap = if (isFirst) 0.dp else SECTION_TOP_GAP,
+        minRowHeight = HEADER_MIN_HEIGHT,
+        contentTopPadding = HEADER_VERTICAL_PADDING,
+        contentBottomPadding = HEADER_VERTICAL_PADDING,
+    )
+
+    fun measureVisualGapDp(
+        precedingIsFirst: Boolean,
+        precedingTail: HomeHostSectionTail,
+        headerTextHeightDp: Float,
+    ): Float {
+        fun visualVerticalInsets(metrics: HomeHostHeaderSpacingMetrics): Pair<Float, Float> {
+            val paddedContentHeight =
+                headerTextHeightDp + metrics.contentTopPadding.value + metrics.contentBottomPadding.value
+            val rowHeight = maxOf(metrics.minRowHeight.value, paddedContentHeight)
+            val extraSlack = ((rowHeight - paddedContentHeight) / 2f).coerceAtLeast(0f)
+            return (metrics.contentTopPadding.value + extraSlack) to
+                (metrics.contentBottomPadding.value + extraSlack)
+        }
+
+        val precedingMetrics = headerMetrics(isFirst = precedingIsFirst)
+        val nextMetrics = headerMetrics(isFirst = false)
+        val (_, precedingHeaderBottom) = visualVerticalInsets(precedingMetrics)
+        val (nextHeaderTop, _) = visualVerticalInsets(nextMetrics)
+
+        val precedingTailBottom = when (precedingTail) {
+            HomeHostSectionTail.COLLAPSED -> precedingHeaderBottom
+            HomeHostSectionTail.EMPTY_OR_OFFLINE_HINT -> NOTE_BOTTOM_PADDING.value
+            HomeHostSectionTail.DRILLDOWN_PROJECT -> DRILLDOWN_ROW_VERTICAL_PADDING.value
+        }
+        return precedingTailBottom + nextMetrics.outerTopGap.value + nextHeaderTop
+    }
+}
+
 /** 方案 H1：36dp 紧凑无分隔线主机分组头（系统图标 + 电脑名 + 项目数 + 紧跟名字的折叠箭头 + 右侧状态）。 */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -817,11 +886,17 @@ internal fun HomeHostSectionHeader(
         KettuStrings.t("Double-tap to collapse")
     }
 
-    Box(modifier = modifier.fillMaxWidth()) {
+    val spacing = HomeHostSectionSpacing.headerMetrics(isFirst = isFirst)
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(top = spacing.outerTopGap),
+    ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 36.dp)
+                .heightIn(min = spacing.minRowHeight)
                 .combinedClickable(
                     onClick = {
                         kettuHaptics.segmentTick()
@@ -836,8 +911,8 @@ internal fun HomeHostSectionHeader(
                 .padding(
                     start = 20.dp,
                     end = 20.dp,
-                    top = if (isFirst) 2.dp else 12.dp,
-                    bottom = 2.dp,
+                    top = spacing.contentTopPadding,
+                    bottom = spacing.contentBottomPadding,
                 )
                 .semantics(mergeDescendants = true) {
                     stateDescription = foldHint
@@ -1052,7 +1127,12 @@ internal fun HomeHostEmptyProjectsNote(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 8.dp),
+            .padding(
+                start = 20.dp,
+                end = 20.dp,
+                top = HomeHostSectionSpacing.NOTE_TOP_PADDING,
+                bottom = HomeHostSectionSpacing.NOTE_BOTTOM_PADDING,
+            ),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -1097,7 +1177,12 @@ internal fun HomeHostNoProjectsHint(
         overflow = TextOverflow.Ellipsis,
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 8.dp),
+            .padding(
+                start = 20.dp,
+                end = 20.dp,
+                top = HomeHostSectionSpacing.NOTE_TOP_PADDING,
+                bottom = HomeHostSectionSpacing.NOTE_BOTTOM_PADDING,
+            ),
     )
 }
 
@@ -1474,6 +1559,7 @@ internal fun Modifier.inPlaceHoldDragProject(
     onLongPressMenu: () -> Unit,
     onCommit: (fromIndex: Int, toIndex: Int, initial: List<String>, final: List<String>) -> Unit,
     onAccessibilityStep: ((delta: Int) -> Unit)? = null,
+    accessibilityStateDescription: String? = null,
 ): Modifier = composed {
     val colors = Palette.colors
     val density = LocalDensity.current
@@ -1485,22 +1571,50 @@ internal fun Modifier.inPlaceHoldDragProject(
     val latestOnTap by rememberUpdatedState(onTap)
     val latestOnLongPressMenu by rememberUpdatedState(onLongPressMenu)
     val latestOnCommit by rememberUpdatedState(onCommit)
+    val latestOnAccessibilityStep by rememberUpdatedState(onAccessibilityStep)
     val isDragging = reorderState.draggingItemKey == itemKey
     val shape = RoundedCornerShape(12.dp)
 
-    val a11yModifier = if (dragEnabled && onAccessibilityStep != null && groupItemKeys.size > 1) {
+    val swipeActions = LocalSwipeRevealActions.current
+    val reorderActions = if (dragEnabled && onAccessibilityStep != null && groupItemKeys.size > 1) {
         val currentIdx = groupItemKeys.indexOf(itemKey)
-        val actions = buildList {
+        buildList {
             if (currentIdx > 0) {
-                add(CustomAccessibilityAction(KettuStrings.t("Move up")) { onAccessibilityStep(-1); true })
+                add(
+                    CustomAccessibilityAction(KettuStrings.t("Move up")) {
+                        latestOnAccessibilityStep?.invoke(-1)
+                        true
+                    },
+                )
             }
             if (currentIdx in 0 until groupItemKeys.lastIndex) {
-                add(CustomAccessibilityAction(KettuStrings.t("Move down")) { onAccessibilityStep(1); true })
+                add(
+                    CustomAccessibilityAction(KettuStrings.t("Move down")) {
+                        latestOnAccessibilityStep?.invoke(1)
+                        true
+                    },
+                )
             }
         }
-        Modifier.semantics { customActions = actions }
     } else {
-        Modifier
+        emptyList()
+    }
+    val mergedActions = mergeSwipeAccessibilityActions(swipeActions, reorderActions)
+    val a11yModifier = Modifier.semantics(mergeDescendants = true) {
+        if (accessibilityStateDescription != null) {
+            stateDescription = accessibilityStateDescription
+        }
+        onClick {
+            latestOnTap()
+            true
+        }
+        onLongClick {
+            latestOnLongPressMenu()
+            true
+        }
+        if (mergedActions.isNotEmpty()) {
+            customActions = mergedActions
+        }
     }
 
     this
