@@ -1,5 +1,6 @@
 package sh.kettu.android.app
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonArray
@@ -147,12 +148,14 @@ class SessionEditUnsentSwitchProviderTest {
         agentId: String,
         provider: SessionProviderView? = null,
         withUserTurn: Boolean = false,
+        withEmptyReplyEndId: String? = null,
+        status: SessionStatus = SessionStatus.READY,
     ): JsonObject {
         val view = SessionView(
             id = sessionId,
             agentId = agentId,
             projectPath = "/work/kettu",
-            status = SessionStatus.READY,
+            status = status,
             title = "Edit Unsent Switch Provider",
             provider = provider,
             config = claudeOptions().config,
@@ -173,6 +176,16 @@ class SessionEditUnsentSwitchProviderTest {
                         )
                     },
                 )
+                if (withEmptyReplyEndId != null) {
+                    add(
+                        buildJsonObject {
+                            put("kind", "turn_end")
+                            put("id", withEmptyReplyEndId)
+                            put("stopReason", "end_turn")
+                            put("durationMs", 90_000)
+                        },
+                    )
+                }
             }
         } else {
             buildJsonArray {}
@@ -189,6 +202,7 @@ class SessionEditUnsentSwitchProviderTest {
         agentId: String,
         provider: SessionProviderView? = null,
         withUserTurn: Boolean = false,
+        withEmptyReplyEndId: String? = null,
         providers: List<HostModelProvider> = listOf(openRouterProvider(), deepSeekProvider()),
         agentProviders: Map<String, AgentProvidersConfig> = emptyMap(),
         onSwitchAgent: (JsonObject) -> Unit = {},
@@ -202,6 +216,7 @@ class SessionEditUnsentSwitchProviderTest {
                 agentId = agentId,
                 provider = provider,
                 withUserTurn = withUserTurn,
+                withEmptyReplyEndId = withEmptyReplyEndId,
             )
         }
         .handle("sessions.snapshot") {
@@ -210,6 +225,7 @@ class SessionEditUnsentSwitchProviderTest {
                 agentId = agentId,
                 provider = provider,
                 withUserTurn = withUserTurn,
+                withEmptyReplyEndId = withEmptyReplyEndId,
             )
         }
         .handle("sessions.watch") { JsonNull }
@@ -779,6 +795,332 @@ class SessionEditUnsentSwitchProviderTest {
         } finally {
             coldHost.stop()
             coldDrafts.flushNow()
+        }
+    }
+
+    @Test
+    fun `retryTurn and resumeTurn clear the same-protocol next-turn notice`(
+        @TempDir tempDir: File,
+    ) = runBlocking {
+        val openRouter = openRouterProvider()
+        val deepSeek = deepSeekProvider()
+        val channel = baseChannel(
+            sessionId = "sess-retry-notice",
+            agentId = "claude-code",
+            withUserTurn = true,
+        )
+            .respondOk("sessions.retry")
+            .handle("sessions.queue") { buildJsonObject { put("id", "q-continue") } }
+        val host = sampleHost(channel, DraftStore(tempDir, delayMillis = 0L))
+        try {
+            host.refreshProviders()
+            host.refreshAgentOptions()
+
+            val session = host.sessionModel("sess-retry-notice")
+            session.open()
+
+            // Switching models after a turn already ran only announces the switch for the next turn.
+            session.selectProvider(
+                ModelPickerProviderSelection(
+                    provider = openRouter,
+                    protocol = ProviderProtocol.ANTHROPIC,
+                    modelId = "anthropic/claude-sonnet-4-6",
+                    modelName = "Claude Sonnet 4.6",
+                ),
+            )
+            assertEquals(SessionProviderNotice.Mode.SAME_PROTOCOL, session.state.value.providerSwitchNotice?.mode)
+
+            // Retrying the failed turn is that next turn, so the banner must not outlive it.
+            session.retryTurn()
+            assertEquals(1, channel.recorded.count { it.method == "sessions.retry" })
+            assertNull(session.state.value.providerSwitchNotice)
+            assertFalse(session.state.value.retryingTurn)
+
+            // Continue starts a turn the same way, without going through send().
+            session.selectProvider(
+                ModelPickerProviderSelection(
+                    provider = deepSeek,
+                    protocol = ProviderProtocol.ANTHROPIC,
+                    modelId = "deepseek-chat",
+                    modelName = "DeepSeek V3",
+                ),
+            )
+            assertEquals(SessionProviderNotice.Mode.SAME_PROTOCOL, session.state.value.providerSwitchNotice?.mode)
+
+            session.resumeTurn()
+            assertEquals(1, channel.recorded.count { it.method == "sessions.queue" })
+            assertNull(session.state.value.providerSwitchNotice)
+            assertFalse(session.state.value.resumingTurn)
+            assertNull(host.state.value.actionError)
+        } finally {
+            host.stop()
+        }
+    }
+
+    @Test
+    fun `retryTurn keeps a staged handoff notice because retry does not send the handoff`(
+        @TempDir tempDir: File,
+    ) = runBlocking {
+        val openRouter = openRouterProvider()
+        val channel = baseChannel(
+            sessionId = "sess-retry-handoff",
+            agentId = "claude-code",
+            provider = SessionProviderView(
+                providerId = openRouter.id,
+                model = "openai/gpt-5.4",
+                protocol = ProviderProtocol.ANTHROPIC,
+            ),
+            withUserTurn = true,
+        ).respondOk("sessions.retry")
+        val host = sampleHost(channel, DraftStore(tempDir, delayMillis = 0L))
+        try {
+            host.refreshProviders()
+            host.refreshAgentOptions()
+
+            val session = host.sessionModel("sess-retry-handoff")
+            session.open()
+
+            // Custom provider back to official login on claude-code stages a handoff for the next message.
+            session.selectProvider(
+                ModelPickerProviderSelection(
+                    provider = null,
+                    protocol = ProviderProtocol.ANTHROPIC,
+                    modelId = "claude-sonnet-4-6",
+                    modelName = "Sonnet 4.6",
+                ),
+            )
+            val staged = session.state.value.providerSwitchNotice
+            assertEquals(SessionProviderNotice.Mode.HANDOFF, staged?.mode)
+            assertEquals("claude-code", session.state.value.pendingSwitchAgentId)
+
+            // Retry re-runs the failed turn without sending that message, so the handoff stays staged.
+            session.retryTurn()
+            assertEquals(1, channel.recorded.count { it.method == "sessions.retry" })
+            assertEquals(staged, session.state.value.providerSwitchNotice)
+            assertEquals("claude-code", session.state.value.pendingSwitchAgentId)
+            assertFalse(session.state.value.retryingTurn)
+            assertNull(host.state.value.actionError)
+        } finally {
+            host.stop()
+        }
+    }
+
+    @Test
+    fun `retryTurn and resumeTurn keep the same-protocol notice when starting the turn fails`(
+        @TempDir tempDir: File,
+    ) = runBlocking {
+        val openRouter = openRouterProvider()
+        val channel = baseChannel(
+            sessionId = "sess-retry-fail",
+            agentId = "claude-code",
+            withUserTurn = true,
+        )
+            .handle("sessions.retry") { throw HostRpcException("internal", "Retry rejected") }
+            .handle("sessions.queue") { throw HostRpcException("internal", "Queue rejected") }
+        val host = sampleHost(channel, DraftStore(tempDir, delayMillis = 0L))
+        try {
+            host.refreshProviders()
+            host.refreshAgentOptions()
+
+            val session = host.sessionModel("sess-retry-fail")
+            session.open()
+
+            session.selectProvider(
+                ModelPickerProviderSelection(
+                    provider = openRouter,
+                    protocol = ProviderProtocol.ANTHROPIC,
+                    modelId = "anthropic/claude-sonnet-4-6",
+                    modelName = "Claude Sonnet 4.6",
+                ),
+            )
+            val expected = session.state.value.providerSwitchNotice
+            assertEquals(SessionProviderNotice.Mode.SAME_PROTOCOL, expected?.mode)
+
+            session.retryTurn()
+            assertEquals(expected, session.state.value.providerSwitchNotice)
+            assertFalse(session.state.value.retryingTurn)
+
+            session.resumeTurn()
+            assertEquals(expected, session.state.value.providerSwitchNotice)
+            assertFalse(session.state.value.resumingTurn)
+        } finally {
+            host.stop()
+        }
+    }
+
+    @Test
+    fun `resumeTurn keeps the notice while delivery is uncertain and clears it once confirmed`(
+        @TempDir tempDir: File,
+    ) = runBlocking {
+        val openRouter = openRouterProvider()
+        val confirmGate = CompletableDeferred<Unit>()
+        val channel = baseChannel(
+            sessionId = "sess-resume-confirm",
+            agentId = "claude-code",
+            withUserTurn = true,
+        )
+            .handle("sessions.queue") { throw HostRpcException("timeout", "Dropped") }
+            .handle("sessions.checkSend") {
+                confirmGate.await()
+                buildJsonObject { put("sent", true) }
+            }
+        val host = sampleHost(channel, DraftStore(tempDir, delayMillis = 0L))
+        try {
+            host.refreshProviders()
+            host.refreshAgentOptions()
+
+            val session = host.sessionModel("sess-resume-confirm")
+            session.open()
+
+            session.selectProvider(
+                ModelPickerProviderSelection(
+                    provider = openRouter,
+                    protocol = ProviderProtocol.ANTHROPIC,
+                    modelId = "anthropic/claude-sonnet-4-6",
+                    modelName = "Claude Sonnet 4.6",
+                ),
+            )
+            val expected = session.state.value.providerSwitchNotice
+            assertEquals(SessionProviderNotice.Mode.SAME_PROTOCOL, expected?.mode)
+
+            session.resumeTurn()
+            assertEquals(expected, session.state.value.providerSwitchNotice)
+            assertFalse(session.state.value.resumingTurn)
+
+            confirmGate.complete(Unit)
+            assertNull(session.state.value.providerSwitchNotice)
+        } finally {
+            host.stop()
+        }
+    }
+
+    @Test
+    fun `retryEmptyReply clears same-protocol notice only on success and keeps handoff notice`(
+        @TempDir tempDir: File,
+    ) = runBlocking {
+        val openRouter = openRouterProvider()
+        var failRetryEmpty = true
+        val channel = baseChannel(
+            sessionId = "sess-empty-reply-notice",
+            agentId = "claude-code",
+            withUserTurn = true,
+            withEmptyReplyEndId = "end-1",
+        ).handle("sessions.retryEmpty") {
+            if (failRetryEmpty) throw HostRpcException("internal", "Empty retry refused")
+            JsonNull
+        }
+        val host = sampleHost(channel, DraftStore(tempDir, delayMillis = 0L))
+        try {
+            host.refreshProviders()
+            host.refreshAgentOptions()
+
+            val session = host.sessionModel("sess-empty-reply-notice")
+            session.open()
+
+            session.selectProvider(
+                ModelPickerProviderSelection(
+                    provider = openRouter,
+                    protocol = ProviderProtocol.ANTHROPIC,
+                    modelId = "anthropic/claude-sonnet-4-6",
+                    modelName = "Claude Sonnet 4.6",
+                ),
+            )
+            val expected = session.state.value.providerSwitchNotice
+            assertEquals(SessionProviderNotice.Mode.SAME_PROTOCOL, expected?.mode)
+
+            // Failed empty-reply retry leaves the notice and Undo intact.
+            session.retryEmptyReply("end-1")
+            assertEquals(expected, session.state.value.providerSwitchNotice)
+            assertNotNull(session.state.value.emptyReplyRetry?.error)
+
+            // Succeeding clears the next-turn notice.
+            failRetryEmpty = false
+            session.retryEmptyReply("end-1")
+            assertNull(session.state.value.providerSwitchNotice)
+            assertEquals(2, channel.recorded.count { it.method == "sessions.retryEmpty" })
+        } finally {
+            host.stop()
+        }
+
+        // Staged handoff notice stays when retryEmptyReply succeeds because it does not send the handoff.
+        val handoffChannel = baseChannel(
+            sessionId = "sess-empty-reply-handoff",
+            agentId = "claude-code",
+            provider = SessionProviderView(
+                providerId = openRouter.id,
+                model = "openai/gpt-5.4",
+                protocol = ProviderProtocol.ANTHROPIC,
+            ),
+            withUserTurn = true,
+            withEmptyReplyEndId = "end-2",
+        ).respondOk("sessions.retryEmpty")
+        val handoffHost = sampleHost(handoffChannel, DraftStore(tempDir, delayMillis = 0L))
+        try {
+            handoffHost.refreshProviders()
+            handoffHost.refreshAgentOptions()
+
+            val session = handoffHost.sessionModel("sess-empty-reply-handoff")
+            session.open()
+            session.selectProvider(
+                ModelPickerProviderSelection(
+                    provider = null,
+                    protocol = ProviderProtocol.ANTHROPIC,
+                    modelId = "claude-sonnet-4-6",
+                    modelName = "Sonnet 4.6",
+                ),
+            )
+            val staged = session.state.value.providerSwitchNotice
+            assertEquals(SessionProviderNotice.Mode.HANDOFF, staged?.mode)
+
+            session.retryEmptyReply("end-2")
+            assertEquals(1, handoffChannel.recorded.count { it.method == "sessions.retryEmpty" })
+            assertEquals(staged, session.state.value.providerSwitchNotice)
+            assertEquals("claude-code", session.state.value.pendingSwitchAgentId)
+        } finally {
+            handoffHost.stop()
+        }
+    }
+
+    @Test
+    fun `same-protocol notice clears when a snapshot reports the turn is running`(
+        @TempDir tempDir: File,
+    ) = runBlocking {
+        val openRouter = openRouterProvider()
+        var running = false
+        val channel = baseChannel(
+            sessionId = "sess-running-clears-notice",
+            agentId = "claude-code",
+            withUserTurn = true,
+        ).handle("sessions.snapshot") {
+            sessionSnapshotJson(
+                sessionId = "sess-running-clears-notice",
+                agentId = "claude-code",
+                withUserTurn = true,
+                status = if (running) SessionStatus.RUNNING else SessionStatus.READY,
+            )
+        }
+        val host = sampleHost(channel, DraftStore(tempDir, delayMillis = 0L))
+        try {
+            host.refreshProviders()
+            host.refreshAgentOptions()
+
+            val session = host.sessionModel("sess-running-clears-notice")
+            session.open()
+            session.selectProvider(
+                ModelPickerProviderSelection(
+                    provider = openRouter,
+                    protocol = ProviderProtocol.ANTHROPIC,
+                    modelId = "anthropic/claude-sonnet-4-6",
+                    modelName = "Claude Sonnet 4.6",
+                ),
+            )
+            assertEquals(SessionProviderNotice.Mode.SAME_PROTOCOL, session.state.value.providerSwitchNotice?.mode)
+
+            running = true
+            session.reloadSnapshot()
+            assertNull(session.state.value.providerSwitchNotice)
+        } finally {
+            host.stop()
         }
     }
 }
