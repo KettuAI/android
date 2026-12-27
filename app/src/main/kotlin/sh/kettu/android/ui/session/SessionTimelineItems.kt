@@ -4750,6 +4750,7 @@ internal fun ThreadRequestTimelineCard(
             val (label, tone) = when {
                 d.waits -> KettuStrings.t("Waiting for you (board)") to HistoryTone.Waiting
                 d.isPassed -> KettuStrings.t("Continued in chat") to HistoryTone.Neutral
+                d.triaging == true -> KettuStrings.t("Delivering…") to HistoryTone.Neutral
                 d.steps.any { it.state == sh.kettu.kit.model.BotDeliveryStepState.FAILED } ->
                     KettuStrings.t("Failed") to HistoryTone.Negative
                 else -> KettuStrings.t("Done") to HistoryTone.Positive
