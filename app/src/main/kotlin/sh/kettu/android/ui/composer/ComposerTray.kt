@@ -1339,9 +1339,21 @@ fun ComposerTray(
                         val incoming = incomingValue.text
                         val delta = incoming.length - draft.length
                         if (delta > PASTE_COLLAPSE_THRESHOLD) {
-                            val pastedText = extractInsertedSegment(draft, incoming)
-                            if (pastedText.length > PASTE_COLLAPSE_THRESHOLD) {
-                                sessionModel.addPaste(pastedText)
+                            val inserted = extractInsertedSegment(
+                                previous = draft,
+                                incoming = incoming,
+                                selectionStart = effectiveTextFieldValue.selection.min,
+                                selectionEnd = effectiveTextFieldValue.selection.max,
+                            )
+                            if (inserted.text.length > PASTE_COLLAPSE_THRESHOLD) {
+                                // Replace the selected range (if any) with the collapsed chip instead of dropping the update.
+                                val nextText = incoming.substring(0, inserted.prefix) +
+                                    incoming.substring(incoming.length - inserted.suffix)
+                                sessionModel.addPaste(inserted.text)
+                                textFieldValue = programmaticDraftValue(nextText, cursor = inserted.prefix)
+                                if (nextText != sessionModel.state.value.draft) {
+                                    sessionModel.updateDraft(nextText)
+                                }
                                 haptics.contextClick()
                                 return@BasicTextField
                             }
@@ -4894,7 +4906,32 @@ private fun extractTrailingAtQuery(draft: String): String? {
     return tail
 }
 
-private fun extractInsertedSegment(previous: String, incoming: String): String {
+private data class InsertedSegment(
+    val prefix: Int,
+    val suffix: Int,
+    val text: String,
+)
+
+private fun extractInsertedSegment(
+    previous: String,
+    incoming: String,
+    selectionStart: Int,
+    selectionEnd: Int,
+): InsertedSegment {
+    // Prefer the active selection boundary so pasted text sharing a prefix or suffix with the replaced text stays intact.
+    val start = selectionStart.coerceIn(0, previous.length)
+    val end = selectionEnd.coerceIn(start, previous.length)
+    val tailLength = previous.length - end
+    if (incoming.length >= start + tailLength &&
+        incoming.regionMatches(0, previous, 0, start) &&
+        incoming.regionMatches(incoming.length - tailLength, previous, end, tailLength)
+    ) {
+        return InsertedSegment(
+            prefix = start,
+            suffix = tailLength,
+            text = incoming.substring(start, incoming.length - tailLength),
+        )
+    }
     var prefix = 0
     val minLen = minOf(previous.length, incoming.length)
     while (prefix < minLen && previous[prefix] == incoming[prefix]) prefix++
@@ -4904,6 +4941,10 @@ private fun extractInsertedSegment(previous: String, incoming: String): String {
     ) {
         suffix++
     }
-    val end = (incoming.length - suffix).coerceAtLeast(prefix)
-    return incoming.substring(prefix, end)
+    val segmentEnd = (incoming.length - suffix).coerceAtLeast(prefix)
+    return InsertedSegment(
+        prefix = prefix,
+        suffix = suffix,
+        text = incoming.substring(prefix, segmentEnd),
+    )
 }
