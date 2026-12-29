@@ -851,6 +851,7 @@ class AppModel(val context: Context) {
                 snapshots = snapshots,
                 notificationsAllowed = notifications.enabled && notifications.hasPermission(),
                 hostTurnEndedAllowed = choices.turnEnded,
+                clockOffsetMs = hostState.clockOffsetMs,
             )
             if (caughtUp.isEmpty()) return@launch
 

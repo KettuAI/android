@@ -494,26 +494,31 @@ class BotBackgroundAndCatchUpTest {
     }
 
     @Test
-    fun `viewing a Bot chat does not suppress a newer turn arriving within 60s reconnect window`() {
-        var nowMs = 100_000L
-        val tracker = BotReplyCatchUpTracker(store = FakeStore(), clock = { nowMs })
-        val bots = listOf(botView(id = "bot-a", name = "Release Pilot", mainSessionId = "s-a-main"))
-        val turn1 = botMainSession("s-a-main", "bot-a", attention = SessionAttention.NONE, endedAtMs = 50_000L)
-        assertTrue(tracker.reconcileOnReconnect("host-1", BotReplyCatchUpTracker.collectSnapshots(listOf(turn1), bots)).isEmpty())
-        tracker.markSessionSeen("host-1", "s-a-main", turn1)
-        nowMs = 110_000L
-        val turn2 = botMainSession("s-a-main", "bot-a", attention = SessionAttention.UNREAD, endedAtMs = 105_000L)
-        assertEquals(listOf("turn:105000:end_turn"), tracker.reconcileOnReconnect("host-1", BotReplyCatchUpTracker.collectSnapshots(listOf(turn2), bots)).map { it.replyKey })
-        tracker.markSessionSeen("host-1", "s-a-main", turn2)
-        nowMs = 170_000L
-        val turn3 = botMainSession("s-a-main", "bot-a", attention = SessionAttention.UNREAD, endedAtMs = 150_000L)
-        assertEquals(listOf("turn:150000:end_turn"), tracker.reconcileOnReconnect("host-1", BotReplyCatchUpTracker.collectSnapshots(listOf(turn3), bots)).map { it.replyKey })
-        assertTrue(tracker.reconcileOnReconnect("host-1", BotReplyCatchUpTracker.collectSnapshots(listOf(turn3), bots)).isEmpty())
-        val turn4 = botMainSession("s-a-main", "bot-a", attention = SessionAttention.UNREAD, endedAtMs = 175_000L)
-        tracker.markLiveNotified("host-1", "s-a-main", turn4)
-        nowMs = 180_000L
-        val turn5 = botMainSession("s-a-main", "bot-a", attention = SessionAttention.UNREAD, endedAtMs = 179_000L)
-        assertEquals(listOf("turn:179000:end_turn"), tracker.reconcileOnReconnect("host-1", BotReplyCatchUpTracker.collectSnapshots(listOf(turn5), bots)).map { it.replyKey })
+    fun `chat views record only new turns and stale summaries preserve live grace`() {
+        var now = 100_000L
+        val tracker = BotReplyCatchUpTracker(FakeStore()) { now }
+        fun turn(end: Long) = botMainSession("s", endedAtMs = end)
+        fun reconnect(end: Long, offset: Long = 0L) = tracker.reconcileOnReconnect(
+            "h", BotReplyCatchUpTracker.collectSnapshots(listOf(turn(end)), listOf(botView())), clockOffsetMs = offset,
+        ).map { it.endedAtMs }
+        assertTrue(reconnect(50_000).isEmpty())
+        tracker.markSessionSeen("h", "s", turn(50_000))
+        now += 10_000
+        assertEquals(listOf(101_000L), reconnect(101_000))
+        tracker.markSessionSeen("h", "s", turn(101_000))
+        now += 60_000
+        assertEquals(listOf(111_000L), reconnect(111_000))
+        assertTrue(reconnect(111_000).isEmpty())
+        tracker.markLiveNotified("h", "s", turn(160_000))
+        tracker.markSessionSeen("h", "s", turn(160_000))
+        now += 10_000
+        assertTrue(reconnect(175_000, offset = -6_000).isEmpty())
+        tracker.markLiveNotified("h", "s", turn(179_000))
+        now += 10_000
+        assertEquals(listOf(189_000L), reconnect(189_000))
+        tracker.markLiveNotified("h", "s", null)
+        tracker.markSessionSeen("h", "s", turn(189_500))
+        assertEquals(listOf(190_000L), reconnect(190_000))
     }
 
     @Test
