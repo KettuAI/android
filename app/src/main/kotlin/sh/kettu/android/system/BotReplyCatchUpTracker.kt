@@ -335,7 +335,7 @@ internal class BotReplyCatchUpTracker(
         snapshots: List<BotReplySnapshot>,
         notificationsAllowed: Boolean = true,
         hostTurnEndedAllowed: Boolean = true,
-        clockOffsetMs: Long = 0L,
+        clockOffsetMs: Long? = null,
     ): List<CaughtUpBotReply> = synchronized(lock) {
         val nowMs = clock()
         pruneLiveGraceLocked(nowMs)
@@ -392,9 +392,8 @@ internal class BotReplyCatchUpTracker(
 
             val liveKey = liveKey(hostId, snap.sessionId)
             val liveAt = liveNotifiedAtMs[liveKey]
-            // Ignore grace for turns that ended after the live attention, allowing for clock skew.
             val inLiveGrace = liveAt != null && (nowMs - liveAt) <= LIVE_NOTIFY_GRACE_MS &&
-                (snap.lastTurn == null || reply.endedAtMs <= liveAt - clockOffsetMs + CLOCK_SKEW_MS)
+                (clockOffsetMs == null || snap.lastTurn == null || reply.endedAtMs <= liveAt - clockOffsetMs + CLOCK_SKEW_MS)
             if (inLiveGrace) {
                 liveNotifiedAtMs.remove(liveKey)
             }

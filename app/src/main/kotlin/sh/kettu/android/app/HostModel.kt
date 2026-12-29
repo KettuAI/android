@@ -324,6 +324,7 @@ data class HostUiState(
     val disconnectedAtMs: Long? = null,
     /** How far this phone's clock is ahead of this computer's, or 0 when not known. */
     val clockOffsetMs: Long = 0L,
+    val clockSampleEpoch: Long? = null,
     val retryAttempt: Int = 0,
     val retryUntilMs: Long = 0L,
     val terminalAllowed: Boolean = false,
@@ -2763,8 +2764,9 @@ class HostModel(
         val before = _state.value
         if (snapshot.hostNow != null) clockEpoch.set(before.connectionEpoch)
         val offset = clockOffsetAfter(before.clockOffsetMs, snapshot, sentAtMs, nowMs())
+        val sampled = snapshot.hostNow?.takeIf { it.isFinite() && it > 0.0 }?.let { before.connectionEpoch }
+        _state.update { it.copy(clockOffsetMs = offset, clockSampleEpoch = sampled) }
         if (offset == before.clockOffsetMs) return
-        _state.update { it.copy(clockOffsetMs = offset) }
         runCatching { app?.syncWidgetsAndLiveNotifications() }
     }
 
