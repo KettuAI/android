@@ -32,7 +32,8 @@ internal class SessionOutputsCache(
 
     private val lock = Any()
     private val entries = LinkedHashMap<String, Entry>()
-    private val inFlight = HashMap<String, CompletableDeferred<SessionOutputs?>>()
+    private class Load(val stamp: Double) : CompletableDeferred<SessionOutputs?> by CompletableDeferred()
+    private val inFlight = HashMap<String, Load>()
     private val _outputs = MutableStateFlow<Map<String, SessionOutputs>>(emptyMap())
     val outputs: StateFlow<Map<String, SessionOutputs>> = _outputs.asStateFlow()
 
@@ -45,15 +46,10 @@ internal class SessionOutputsCache(
         isFreshLocked(sessionId, sessionUpdatedAt, maxAgeMs)
     }
 
-    suspend fun freshReplyOrFetch(
-        sessionId: String, sessionUpdatedAt: Double, canFetch: Boolean,
-        scope: CoroutineScope? = null, loader: suspend () -> SessionOutputs,
-    ): String? {
-        if (!sessionUpdatedAt.isFinite()) return null
-        if (canFetch) fetchIfNeeded(sessionId, sessionUpdatedAt, scope = scope, loader = loader)
-        return synchronized(lock) {
-            if (isFreshLocked(sessionId, sessionUpdatedAt, null)) entries[sessionId]?.outputs?.reply else null
-        }?.takeIf { it.isNotBlank() }
+    suspend fun freshReplyOrFetch(id: String, stamp: Double, fetchIfOnline: suspend () -> Unit): String? {
+        if (!stamp.isFinite()) return null
+        fetchIfOnline()
+        return synchronized(lock) { entries[id]?.takeIf { it.sessionUpdatedAt == stamp }?.outputs?.reply }
     }
 
     /** Records one fetched [SessionOutputs] snapshot, emitting only when the cached map value changes. */
@@ -90,7 +86,7 @@ internal class SessionOutputsCache(
             if (!force && isFreshLocked(sessionId, sessionUpdatedAt, maxAgeMs)) {
                 return _outputs.value[sessionId]
             }
-            inFlight[sessionId] ?: CompletableDeferred<SessionOutputs?>().also { created ->
+            inFlight[sessionId]?.takeIf { it.stamp == sessionUpdatedAt } ?: Load(sessionUpdatedAt).also { created ->
                 inFlight[sessionId] = created
                 owned = created
             }
@@ -148,6 +144,7 @@ internal class SessionOutputsCache(
      */
     fun invalidateStamps() {
         synchronized(lock) {
+            inFlight.clear()
             if (entries.isEmpty()) return
             for (key in entries.keys.toList()) {
                 val current = entries[key] ?: continue

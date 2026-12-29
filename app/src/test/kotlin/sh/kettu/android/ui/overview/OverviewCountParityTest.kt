@@ -502,29 +502,28 @@ class OverviewCountParityTest {
         assertNull(cache.outputs.value["s1"])
     }
 
-    @Test
-    fun `replay retries timed out loads and never falls back to stale replies`() = kotlinx.coroutines.test.runTest {
-        val cache = SessionOutputsCache().apply { put("s1", SessionOutputs(reply = "old A"), 200.0) }
-        val calls = AtomicInteger()
-        val load: suspend () -> SessionOutputs = { SessionOutputs(reply = "new ${calls.incrementAndGet()}") }
-        assertNull(cache.freshReplyOrFetch("s1", Double.NaN, true, loader = load))
-        assertTrue(cache.isFresh("s1", 200.0))
-        cache.invalidateStamps()
-        assertNull(cache.freshReplyOrFetch("s1", 200.0, true, this) { kotlinx.coroutines.awaitCancellation() })
-        val replay = async(start = CoroutineStart.UNDISPATCHED) {
-            cache.freshReplyOrFetch("s1", 200.0, true, this@runTest) { kotlinx.coroutines.yield(); load() }
+    @Test fun `replay isolates invalidated and superseded loads and retries after timeout`() = kotlinx.coroutines.test.runTest {
+        val cache = SessionOutputsCache()
+        val fresh = SessionOutputs(reply = "new")
+        suspend fun reply(at: Double, load: suspend () -> SessionOutputs) =
+            cache.freshReplyOrFetch("s", at) { cache.fetchIfNeeded("s", at, scope = this, loader = load) }
+        for (stamp in listOf(100.0, 200.0)) {
+            val old = async(start = CoroutineStart.UNDISPATCHED) {
+                cache.fetchIfNeeded("s", 100.0, force = true) { kotlinx.coroutines.delay(1); SessionOutputs(reply = "old") }
+            }
+            if (stamp == 100.0) cache.invalidateStamps()
+            assertEquals("new", reply(stamp) { fresh })
+            assertEquals("old", old.await()?.reply)
+            assertEquals("new", cache.freshReplyOrFetch("s", stamp) {})
         }
-        val screen = async(start = CoroutineStart.UNDISPATCHED) { cache.fetchIfNeeded("s1", 200.0) { error("duplicate") } }
-        replay.cancel()
-        assertEquals("new 1", screen.await()?.reply)
-        assertEquals("new 1", cache.freshReplyOrFetch("s1", 200.0, true, loader = load))
-        assertNull(cache.freshReplyOrFetch("s1", 300.0, true) { error("network") })
-        assertNull(cache.freshReplyOrFetch("s1", 300.0, false, loader = load))
-        assertEquals(1, calls.get())
-        assertNull(cache.freshReplyOrFetch("s1", 300.0, true) {
-            SessionOutputs(reply = "late").also { cache.remove("s1") }
-        })
-        assertNull(cache.outputs.value["s1"])
+        assertNull(reply(Double.NaN) { cache.clear(); fresh })
+        assertTrue(cache.isFresh("s", 200.0))
+        cache.invalidateStamps()
+        assertNull(reply(200.0) { kotlinx.coroutines.awaitCancellation() })
+        assertNull(reply(200.0) { error("network") })
+        async(start = CoroutineStart.UNDISPATCHED) { reply(200.0) { fresh } }.cancel()
+        assertEquals(fresh, cache.fetchIfNeeded("s", 200.0) { SessionOutputs(reply = "duplicate") })
+        assertNull(reply(300.0) { cache.remove("s"); fresh })
     }
 
     private companion object {
