@@ -35,7 +35,7 @@ import sh.kettu.kit.remote.KnownHost
 /** The phone's clock stands at [PHONE_NOW]; each computer's is wherever the test puts it. */
 @OptIn(ExperimentalCoroutinesApi::class)
 class HostClockHostModelTest {
-    private class Computer(var hostNow: Double?, val status: SessionStatus = SessionStatus.RUNNING) : HostChannel {
+    private class Computer(var hostNow: Double?, var status: SessionStatus = SessionStatus.RUNNING) : HostChannel {
         override val events: Flow<HostEvent> = MutableSharedFlow()
         val snapshotsAsked = mutableListOf<JsonObject>()
 
@@ -97,6 +97,7 @@ class HostClockHostModelTest {
         val host = connect(computer)
         try {
             assertEquals(-45_000L, host.state.value.clockOffsetMs)
+            assertEquals(-45_000L, host.state.value.minClockOffsetMs)
             val job = buildOverviewLiveJobs(listOf(host to host.state.value), emptyMap()).single()
             assertEquals(TURN_STARTED.toLong() - 45_000L, job.startedAtMs)
             // Once a connection, and without the session's entries.
@@ -135,6 +136,12 @@ class HostClockHostModelTest {
             host.handleChannelMessage(ChannelMessage.State(ConnectionState.Online))
             runCurrent()
             assertEquals(0L, host.state.value.clockOffsetMs)
+            computer.hostNow = null
+            for ((status, bound) in listOf(SessionStatus.READY to 0L, SessionStatus.RUNNING to null)) {
+                computer.status = status
+                host.client.snapshot("s")
+                assertEquals(bound, host.state.value.minClockOffsetMs)
+            }
         } finally {
             host.stop()
         }

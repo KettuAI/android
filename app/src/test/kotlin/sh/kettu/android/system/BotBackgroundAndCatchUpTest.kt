@@ -491,25 +491,22 @@ class BotBackgroundAndCatchUpTest {
             ),
         )
         assertEquals(listOf("s-a-main"), afterOnlineEdge.map { it.sessionId })
-
         fun turn(end: Long) = botMainSession("s-a-main", "bot-a", endedAtMs = end)
         fun reconnect(end: Long, offset: Long? = null) = restartedTracker.reconcileOnReconnect(
             "host-1", BotReplyCatchUpTracker.collectSnapshots(listOf(turn(end)), bots), minClockOffsetMs = offset,
         ).map { it.endedAtMs }
-        restartedTracker.markSessionSeen("host-1", "s-a-main", unreadDroppedBeforeAttention)
-        nowMs += 10_000
-        assertEquals(listOf(951_000L), reconnect(951_000))
-        restartedTracker.markSessionSeen("host-1", "s-a-main", turn(951_000))
-        nowMs += 60_000
-        assertEquals(listOf(961_000L), reconnect(961_000))
-        assertTrue(reconnect(961_000).isEmpty())
-        restartedTracker.markLiveNotified("host-1", "s-a-main", turn(1_010_000))
-        restartedTracker.markSessionSeen("host-1", "s-a-main", turn(1_010_000))
-        nowMs += 10_000
-        assertTrue(reconnect(1_025_900).isEmpty())
-        restartedTracker.markLiveNotified("host-1", "s-a-main", turn(1_029_000))
-        nowMs += 10_000
+        for (delay in listOf(10_000L, 60_000L)) {
+            restartedTracker.markSessionSeen("host-1", "s-a-main", turn(nowMs - 9_000))
+            nowMs += delay
+            assertEquals(listOf(nowMs - 9_000), reconnect(nowMs - 9_000))
+        }
+        restartedTracker.markLiveNotified("host-1", "s-a-main", turn(1_019_500))
+        restartedTracker.markSessionSeen("host-1", "s-a-main", turn(1_019_500))
+        assertTrue(reconnect(1_019_900).isEmpty())
+        restartedTracker.markLiveNotified("host-1", "s-a-main", turn(1_020_000))
+        nowMs += 20_000
         assertEquals(listOf(1_039_000L), reconnect(1_039_000, offset = -6_000L))
+        assertEquals(listOf(1_039_100L), reconnect(1_039_100))
         restartedTracker.markLiveNotified("host-1", "s-a-main", null)
         restartedTracker.markSessionSeen("host-1", "s-a-main", turn(1_039_500))
         assertEquals(listOf(1_040_000L), reconnect(1_040_000))

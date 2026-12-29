@@ -1426,7 +1426,6 @@ class HostModel(
                         browserTabsBySession = emptyMap(),
                         sessionViewers = emptyMap(),
                         connectionEpoch = it.connectionEpoch + 1L,
-                        minClockOffsetMs = null,
                     )
                 }
                 lastReportedShownIds = null
@@ -2766,9 +2765,10 @@ class HostModel(
         val before = _state.value
         if (snapshot.hostNow != null) clockEpoch.set(before.connectionEpoch)
         val offset = clockOffsetAfter(before.clockOffsetMs, snapshot, sentAtMs, nowMs())
-        val lower = snapshot.hostNow?.takeIf { it.isFinite() && it > 0.0 }?.let { sentAtMs - it.toLong() }
         val live = snapshot.session.str("status") in setOf(SessionStatus.RUNNING.rawValue, SessionStatus.AWAITING_PERMISSION.rawValue)
-        _state.update { if (it.connectionEpoch != before.connectionEpoch) it else it.copy(clockOffsetMs = offset, minClockOffsetMs = lower ?: it.minClockOffsetMs?.takeUnless { live }) }
+        val bound = snapshot.hostNow?.takeIf { it.isFinite() && it > 0.0 }?.let { sentAtMs - it.toLong() } ?: before.minClockOffsetMs?.takeUnless { live }
+        if (offset == before.clockOffsetMs && bound == before.minClockOffsetMs) return
+        _state.update { if (it.connectionEpoch != before.connectionEpoch) it else it.copy(clockOffsetMs = offset, minClockOffsetMs = bound) }
         if (offset == before.clockOffsetMs) return
         runCatching { app?.syncWidgetsAndLiveNotifications() }
     }
