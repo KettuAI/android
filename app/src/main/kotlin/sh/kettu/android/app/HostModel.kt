@@ -2764,12 +2764,15 @@ class HostModel(
     private fun learnClock(snapshot: SessionSnapshot, sentAtMs: Long) {
         val before = _state.value
         if (snapshot.hostNow != null) clockEpoch.set(before.connectionEpoch)
-        val offset = clockOffsetAfter(before.clockOffsetMs, snapshot, sentAtMs, nowMs())
-        val live = snapshot.session.str("status") in setOf(SessionStatus.RUNNING.rawValue, SessionStatus.AWAITING_PERMISSION.rawValue)
-        val bound = snapshot.hostNow?.takeIf { it.isFinite() && it > 0.0 }?.let { sentAtMs - it.toLong() } ?: before.minClockOffsetMs?.takeUnless { live }
-        if (offset == before.clockOffsetMs && bound == before.minClockOffsetMs) return
-        _state.update { if (it.connectionEpoch != before.connectionEpoch) it else it.copy(clockOffsetMs = offset, minClockOffsetMs = bound) }
-        if (offset == before.clockOffsetMs) return
+        val received = nowMs(); var changed = false
+        val sample = snapshot.hostNow?.takeIf { it.isFinite() && it > 0.0 }?.let { sentAtMs - it.toLong() }
+        if (sample == null && snapshot.session.str("status") !in setOf(SessionStatus.RUNNING.rawValue, SessionStatus.AWAITING_PERMISSION.rawValue)) return
+        _state.update { cur -> if (cur.connectionEpoch != before.connectionEpoch) return
+            val offset = clockOffsetAfter(cur.clockOffsetMs, snapshot, sentAtMs, received).also { changed = it != cur.clockOffsetMs }
+            if (!changed && sample == cur.minClockOffsetMs) return
+            cur.copy(clockOffsetMs = offset, minClockOffsetMs = sample)
+        }
+        if (!changed) return
         runCatching { app?.syncWidgetsAndLiveNotifications() }
     }
 

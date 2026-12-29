@@ -97,7 +97,6 @@ class HostClockHostModelTest {
         val host = connect(computer)
         try {
             assertEquals(-45_000L, host.state.value.clockOffsetMs)
-            assertEquals(-45_000L, host.state.value.minClockOffsetMs)
             val job = buildOverviewLiveJobs(listOf(host to host.state.value), emptyMap()).single()
             assertEquals(TURN_STARTED.toLong() - 45_000L, job.startedAtMs)
             // Once a connection, and without the session's entries.
@@ -131,17 +130,18 @@ class HostClockHostModelTest {
         val host = connect(computer)
         try {
             computer.hostNow = PHONE_NOW.toDouble()
+            suspend fun sample(status: SessionStatus, time: Double? = null): Long? {
+                computer.status = status; computer.hostNow = time; host.client.snapshot("s"); return host.state.value.minClockOffsetMs
+            }
+            assertEquals(0L, sample(SessionStatus.READY, computer.hostNow))
             host.handleChannelMessage(ChannelMessage.State(ConnectionState.Offline()))
             runCurrent()
             host.handleChannelMessage(ChannelMessage.State(ConnectionState.Online))
             runCurrent()
             assertEquals(0L, host.state.value.clockOffsetMs)
-            computer.hostNow = null
-            for ((status, bound) in listOf(SessionStatus.READY to 0L, SessionStatus.RUNNING to null)) {
-                computer.status = status
-                host.client.snapshot("s")
-                assertEquals(bound, host.state.value.minClockOffsetMs)
-            }
+            assertEquals(0L, host.state.value.minClockOffsetMs)
+            assertEquals(listOf(-500L, -500L, null, null), listOf(sample(SessionStatus.READY, PHONE_NOW + 500.0),
+                sample(SessionStatus.READY), sample(SessionStatus.AWAITING_PERMISSION), sample(SessionStatus.RUNNING)))
         } finally {
             host.stop()
         }

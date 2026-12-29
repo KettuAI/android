@@ -491,25 +491,20 @@ class BotBackgroundAndCatchUpTest {
             ),
         )
         assertEquals(listOf("s-a-main"), afterOnlineEdge.map { it.sessionId })
-        fun turn(end: Long) = botMainSession("s-a-main", "bot-a", endedAtMs = end)
-        fun reconnect(end: Long, offset: Long? = null) = restartedTracker.reconcileOnReconnect(
-            "host-1", BotReplyCatchUpTracker.collectSnapshots(listOf(turn(end)), bots), minClockOffsetMs = offset,
-        ).map { it.endedAtMs }
-        for (delay in listOf(10_000L, 60_000L)) {
-            restartedTracker.markSessionSeen("host-1", "s-a-main", turn(nowMs - 9_000))
-            nowMs += delay
-            assertEquals(listOf(nowMs - 9_000), reconnect(nowMs - 9_000))
+        for ((id, offset) in mapOf("ahead" to 6_000L, "behind" to -6_000L)) {
+            val edge = nowMs - offset + 2_000L
+            fun turn(time: Long) = botMainSession(id, endedAtMs = time)
+            fun live() = restartedTracker.markLiveNotified("host-1", id, null)
+            fun delivered(s: SessionSummary, bound: Long? = offset) = restartedTracker.reconcileOnReconnect(
+                "host-1", BotReplyCatchUpTracker.collectSnapshots(listOf(s), bots), minClockOffsetMs = bound).isNotEmpty()
+            live(); restartedTracker.markSessionSeen("host-1", id, turn(50_000)); assertFalse(delivered(turn(edge)))
+            live(); assertTrue(delivered(turn(edge + 1)) && delivered(turn(edge + 2), null))
+            live(); assertFalse(delivered(turn(edge + 3).copy(lastTurn = null)))
+            live(); restartedTracker.markSeenOrHandledOnline("host-1", turn(edge + 4).copy(attention = SessionAttention.NONE))
+            assertTrue(delivered(turn(edge + 5), null))
+            restartedTracker.markSessionSeen("host-1", id, turn(edge + 6)); nowMs += if (offset > 0) 10_000 else 60_000
+            assertTrue(delivered(turn(edge + 7), null))
         }
-        restartedTracker.markLiveNotified("host-1", "s-a-main", turn(1_019_500))
-        restartedTracker.markSessionSeen("host-1", "s-a-main", turn(1_019_500))
-        assertTrue(reconnect(1_019_900).isEmpty())
-        restartedTracker.markLiveNotified("host-1", "s-a-main", turn(1_020_000))
-        nowMs += 20_000
-        assertEquals(listOf(1_039_000L), reconnect(1_039_000, offset = -6_000L))
-        assertEquals(listOf(1_039_100L), reconnect(1_039_100))
-        restartedTracker.markLiveNotified("host-1", "s-a-main", null)
-        restartedTracker.markSessionSeen("host-1", "s-a-main", turn(1_039_500))
-        assertEquals(listOf(1_040_000L), reconnect(1_040_000))
     }
 
     @Test
