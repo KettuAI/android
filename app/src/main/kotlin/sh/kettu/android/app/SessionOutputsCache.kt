@@ -46,19 +46,15 @@ internal class SessionOutputsCache(
     }
 
     suspend fun freshReplyOrFetch(
-        sessionId: String,
-        sessionUpdatedAt: Double,
-        canFetch: Boolean,
-        loader: suspend () -> SessionOutputs,
+        sessionId: String, sessionUpdatedAt: Double, canFetch: Boolean,
+        scope: CoroutineScope? = null, loader: suspend () -> SessionOutputs,
     ): String? {
-        fun freshReply() = synchronized(lock) {
+        if (!sessionUpdatedAt.isFinite()) return null
+        if (canFetch) fetchIfNeeded(sessionId, sessionUpdatedAt, scope = scope, loader = loader)
+        // A failed or revoked load may return stale or discarded outputs.
+        return synchronized(lock) {
             if (isFreshLocked(sessionId, sessionUpdatedAt, null)) entries[sessionId]?.outputs?.reply else null
         }?.takeIf { it.isNotBlank() }
-        freshReply()?.let { return it }
-        if (!canFetch) return null
-        fetchIfNeeded(sessionId, sessionUpdatedAt, force = true, loader = loader)
-        // A failed fetch can return stale outputs, and a revoked fetch can still return its result.
-        return freshReply()
     }
 
     /** Records one fetched [SessionOutputs] snapshot, emitting only when the cached map value changes. */
