@@ -494,6 +494,29 @@ class BotBackgroundAndCatchUpTest {
     }
 
     @Test
+    fun `viewing a Bot chat does not suppress a newer turn arriving within 60s reconnect window`() {
+        var nowMs = 100_000L
+        val tracker = BotReplyCatchUpTracker(store = FakeStore(), clock = { nowMs })
+        val bots = listOf(botView(id = "bot-a", name = "Release Pilot", mainSessionId = "s-a-main"))
+        val turn1 = botMainSession("s-a-main", "bot-a", attention = SessionAttention.NONE, endedAtMs = 50_000L)
+        assertTrue(tracker.reconcileOnReconnect("host-1", BotReplyCatchUpTracker.collectSnapshots(listOf(turn1), bots)).isEmpty())
+        tracker.markSessionSeen("host-1", "s-a-main", turn1)
+        nowMs = 110_000L
+        val turn2 = botMainSession("s-a-main", "bot-a", attention = SessionAttention.UNREAD, endedAtMs = 105_000L)
+        assertEquals(listOf("turn:105000:end_turn"), tracker.reconcileOnReconnect("host-1", BotReplyCatchUpTracker.collectSnapshots(listOf(turn2), bots)).map { it.replyKey })
+        tracker.markSessionSeen("host-1", "s-a-main", turn2)
+        nowMs = 170_000L
+        val turn3 = botMainSession("s-a-main", "bot-a", attention = SessionAttention.UNREAD, endedAtMs = 150_000L)
+        assertEquals(listOf("turn:150000:end_turn"), tracker.reconcileOnReconnect("host-1", BotReplyCatchUpTracker.collectSnapshots(listOf(turn3), bots)).map { it.replyKey })
+        assertTrue(tracker.reconcileOnReconnect("host-1", BotReplyCatchUpTracker.collectSnapshots(listOf(turn3), bots)).isEmpty())
+        val turn4 = botMainSession("s-a-main", "bot-a", attention = SessionAttention.UNREAD, endedAtMs = 175_000L)
+        tracker.markLiveNotified("host-1", "s-a-main", turn4)
+        nowMs = 180_000L
+        val turn5 = botMainSession("s-a-main", "bot-a", attention = SessionAttention.UNREAD, endedAtMs = 179_000L)
+        assertEquals(listOf("turn:179000:end_turn"), tracker.reconcileOnReconnect("host-1", BotReplyCatchUpTracker.collectSnapshots(listOf(turn5), bots)).map { it.replyKey })
+    }
+
+    @Test
     fun `notification plan groups multiple replies without spam, respects lock-screen privacy, and maps tap to BotChat`() {
         val r1 = CaughtUpBotReply(
             hostId = "host-1",

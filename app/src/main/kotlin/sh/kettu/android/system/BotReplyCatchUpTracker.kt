@@ -435,15 +435,16 @@ internal class BotReplyCatchUpTracker(
         caughtUp
     }
 
-    fun markLiveNotified(hostId: String, sessionId: String, summary: SessionSummary?) = synchronized(lock) {
-        liveNotifiedAtMs[liveKey(hostId, sessionId)] = clock()
-        if (summary != null) {
-            val reply = extractReplyId(summary) ?: return
-            recordHandledReplyLocked(hostId, sessionId, reply)
+    fun markLiveNotified(hostId: String, sessionId: String, summary: SessionSummary?): Unit = synchronized(lock) {
+        val reply = summary?.let(::extractReplyId)
+        if (reply != null && recordHandledReplyLocked(hostId, sessionId, reply)) {
+            liveNotifiedAtMs.remove(liveKey(hostId, sessionId))
+        } else {
+            liveNotifiedAtMs[liveKey(hostId, sessionId)] = clock()
         }
     }
 
-    fun markSeenOrHandledOnline(hostId: String, summary: SessionSummary) = synchronized(lock) {
+    fun markSeenOrHandledOnline(hostId: String, summary: SessionSummary): Unit = synchronized(lock) {
         if (summary.origin == SessionOrigin.BOT_WORK) return
         if (summary.origin != SessionOrigin.BOT_MAIN && summary.bot == null) return
         // Only record automatically when already read/cleared (e.g. seen on another device);
@@ -453,11 +454,11 @@ internal class BotReplyCatchUpTracker(
         recordHandledReplyLocked(hostId, summary.id, reply)
     }
 
-    fun markSessionSeen(hostId: String, sessionId: String, summary: SessionSummary?) = synchronized(lock) {
-        liveNotifiedAtMs[liveKey(hostId, sessionId)] = clock()
+    fun markSessionSeen(hostId: String, sessionId: String, summary: SessionSummary?): Unit = synchronized(lock) {
         if (summary != null) {
             val reply = extractReplyId(summary) ?: return
             recordHandledReplyLocked(hostId, sessionId, reply)
+            liveNotifiedAtMs.remove(liveKey(hostId, sessionId))
         }
     }
 
@@ -468,12 +469,12 @@ internal class BotReplyCatchUpTracker(
         store.remove(hostId)
     }
 
-    private fun recordHandledReplyLocked(hostId: String, sessionId: String, reply: HandledBotReply) {
+    private fun recordHandledReplyLocked(hostId: String, sessionId: String, reply: HandledBotReply): Boolean {
         val record = loadRecordLocked(hostId)
         val prev = record.handledReplies[sessionId]
-        if (prev != null && (prev.replyKey == reply.replyKey || reply.endedAtMs <= prev.endedAtMs)) {
-            return
-        }
+        val handled = prev?.let { it.replyKey == reply.replyKey || reply.endedAtMs <= it.endedAtMs }
+            ?: (reply.endedAtMs <= record.baselineWaterMarkMs)
+        if (handled) return false
         val next = LinkedHashMap<String, HandledBotReply>(record.handledReplies)
         next[sessionId] = reply
         val (trimmed, nextWatermark) = trimTrackedLocked(next, record.baselineWaterMarkMs)
@@ -484,6 +485,7 @@ internal class BotReplyCatchUpTracker(
                 baselineWaterMarkMs = nextWatermark,
             ),
         )
+        return true
     }
 
     private fun loadRecordLocked(hostId: String): HostBotReplyRecord {
