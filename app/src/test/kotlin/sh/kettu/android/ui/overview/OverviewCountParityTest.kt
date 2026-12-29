@@ -502,6 +502,21 @@ class OverviewCountParityTest {
         assertNull(cache.outputs.value["s1"])
     }
 
+    @Test
+    fun `freshReplyOrFetch refreshes invalidated cache and never falls back to stale reply`() = runBlocking {
+        val cache = SessionOutputsCache()
+        cache.put("s1", SessionOutputs(reply = "old A"), sessionUpdatedAt = 100.0)
+        cache.invalidateStamps()
+        val calls = AtomicInteger(0)
+        assertEquals("new B", cache.freshReplyOrFetch("s1", 200.0, canFetch = true) {
+            calls.incrementAndGet(); SessionOutputs(reply = "new B")
+        })
+        assertEquals(1, calls.get())
+        assertEquals("new B", cache.freshReplyOrFetch("s1", 200.0, canFetch = true) { error("unused") })
+        assertNull(cache.freshReplyOrFetch("s1", 300.0, canFetch = true) { error("network") })
+        assertNull(cache.freshReplyOrFetch("s1", 300.0, canFetch = false) { error("offline") })
+    }
+
     private companion object {
         const val BASE_NOW_MS = 1_800_000_000_000L
     }

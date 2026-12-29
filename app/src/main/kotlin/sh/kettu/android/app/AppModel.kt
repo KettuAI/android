@@ -858,15 +858,11 @@ class AppModel(val context: Context) {
             val fetchedBodies = HashMap<String, String>()
             if (showsDetails) {
                 for (reply in caughtUp.take(5)) {
-                    val cachedReply = host.sessionOutputs.value[reply.sessionId]?.reply
-                    val text = if (!cachedReply.isNullOrBlank()) {
-                        cachedReply
-                    } else if (host.isOnline) {
-                        kotlinx.coroutines.withTimeoutOrNull(2_000L) {
-                            runCatching { host.client.sessionOutputs(reply.sessionId).reply }.getOrNull()
+                    val updatedAt = hostState.session(reply.sessionId)?.updatedAt ?: Double.NaN
+                    val text = kotlinx.coroutines.withTimeoutOrNull(2_000L) {
+                        host.sessionOutputsCache.freshReplyOrFetch(reply.sessionId, updatedAt, host.isOnline) {
+                            host.client.sessionOutputs(reply.sessionId)
                         }
-                    } else {
-                        null
                     }
                     if (!text.isNullOrBlank()) {
                         fetchedBodies[reply.sessionId] = text
