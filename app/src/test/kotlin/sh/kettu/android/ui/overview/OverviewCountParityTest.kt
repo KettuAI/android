@@ -503,16 +503,16 @@ class OverviewCountParityTest {
     }
 
     @Test
-    fun `freshReplyOrFetch refreshes invalidated cache and never falls back to stale reply`() = runBlocking {
-        val cache = SessionOutputsCache()
-        cache.put("s1", SessionOutputs(reply = "old A"), 200.0)
+    fun `replay retries timed out loads and never falls back to stale replies`() = kotlinx.coroutines.test.runTest {
+        val cache = SessionOutputsCache().apply { put("s1", SessionOutputs(reply = "old A"), 200.0) }
         val calls = AtomicInteger()
         val load: suspend () -> SessionOutputs = { SessionOutputs(reply = "new ${calls.incrementAndGet()}") }
         assertNull(cache.freshReplyOrFetch("s1", Double.NaN, true, loader = load))
         assertTrue(cache.isFresh("s1", 200.0))
         cache.invalidateStamps()
+        assertNull(cache.freshReplyOrFetch("s1", 200.0, true, this) { kotlinx.coroutines.awaitCancellation() })
         val replay = async(start = CoroutineStart.UNDISPATCHED) {
-            cache.freshReplyOrFetch("s1", 200.0, true, this@runBlocking) { kotlinx.coroutines.yield(); load() }
+            cache.freshReplyOrFetch("s1", 200.0, true, this@runTest) { kotlinx.coroutines.yield(); load() }
         }
         val screen = async(start = CoroutineStart.UNDISPATCHED) { cache.fetchIfNeeded("s1", 200.0) { error("duplicate") } }
         replay.cancel()
@@ -522,8 +522,7 @@ class OverviewCountParityTest {
         assertNull(cache.freshReplyOrFetch("s1", 300.0, false, loader = load))
         assertEquals(1, calls.get())
         assertNull(cache.freshReplyOrFetch("s1", 300.0, true) {
-            cache.removeAll(listOf("s1"))
-            SessionOutputs(reply = "late")
+            SessionOutputs(reply = "late").also { cache.remove("s1") }
         })
         assertNull(cache.outputs.value["s1"])
     }

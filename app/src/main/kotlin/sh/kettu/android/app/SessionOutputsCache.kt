@@ -51,7 +51,6 @@ internal class SessionOutputsCache(
     ): String? {
         if (!sessionUpdatedAt.isFinite()) return null
         if (canFetch) fetchIfNeeded(sessionId, sessionUpdatedAt, scope = scope, loader = loader)
-        // A failed or revoked load may return stale or discarded outputs.
         return synchronized(lock) {
             if (isFreshLocked(sessionId, sessionUpdatedAt, null)) entries[sessionId]?.outputs?.reply else null
         }?.takeIf { it.isNotBlank() }
@@ -127,7 +126,7 @@ internal class SessionOutputsCache(
                 }
             }
             if (scope != null) {
-                val job = scope.launch { runLoad() }
+                val job = scope.launch { kotlinx.coroutines.withTimeoutOrNull(30_000L) { runLoad() } }
                 job.invokeOnCompletion {
                     if (!created.isCompleted) {
                         synchronized(lock) {
