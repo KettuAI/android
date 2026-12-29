@@ -127,6 +127,7 @@ import sh.kettu.kit.client.pluginRefs
 import sh.kettu.kit.client.removeProject as rpcRemoveProject
 import sh.kettu.kit.client.updateRoutine as rpcUpdateRoutine
 import sh.kettu.kit.client.updateTask as rpcUpdateTask
+import sh.kettu.kit.core.str
 import sh.kettu.kit.model.IssueLookup
 import sh.kettu.kit.model.SessionBrowserTab
 import sh.kettu.kit.model.SessionBrowserTabsTracker
@@ -324,7 +325,7 @@ data class HostUiState(
     val disconnectedAtMs: Long? = null,
     /** How far this phone's clock is ahead of this computer's, or 0 when not known. */
     val clockOffsetMs: Long = 0L,
-    val clockSampleEpoch: Long? = null,
+    val minClockOffsetMs: Long? = null,
     val retryAttempt: Int = 0,
     val retryUntilMs: Long = 0L,
     val terminalAllowed: Boolean = false,
@@ -1425,6 +1426,7 @@ class HostModel(
                         browserTabsBySession = emptyMap(),
                         sessionViewers = emptyMap(),
                         connectionEpoch = it.connectionEpoch + 1L,
+                        minClockOffsetMs = null,
                     )
                 }
                 lastReportedShownIds = null
@@ -2764,8 +2766,9 @@ class HostModel(
         val before = _state.value
         if (snapshot.hostNow != null) clockEpoch.set(before.connectionEpoch)
         val offset = clockOffsetAfter(before.clockOffsetMs, snapshot, sentAtMs, nowMs())
-        val sampled = snapshot.hostNow?.takeIf { it.isFinite() && it > 0.0 }?.let { before.connectionEpoch }
-        _state.update { it.copy(clockOffsetMs = offset, clockSampleEpoch = sampled) }
+        val lower = snapshot.hostNow?.takeIf { it.isFinite() && it > 0.0 }?.let { sentAtMs - it.toLong() }
+        val live = snapshot.session.str("status") in setOf(SessionStatus.RUNNING.rawValue, SessionStatus.AWAITING_PERMISSION.rawValue)
+        _state.update { if (it.connectionEpoch != before.connectionEpoch) it else it.copy(clockOffsetMs = offset, minClockOffsetMs = lower ?: it.minClockOffsetMs?.takeUnless { live }) }
         if (offset == before.clockOffsetMs) return
         runCatching { app?.syncWidgetsAndLiveNotifications() }
     }
