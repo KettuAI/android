@@ -45,20 +45,20 @@ internal class SessionOutputsCache(
         isFreshLocked(sessionId, sessionUpdatedAt, maxAgeMs)
     }
 
-    /** Returns a fresh cached reply, or fetches fresh outputs without falling back to stale data. */
     suspend fun freshReplyOrFetch(
         sessionId: String,
         sessionUpdatedAt: Double,
         canFetch: Boolean,
         loader: suspend () -> SessionOutputs,
     ): String? {
-        synchronized(lock) {
+        fun freshReply() = synchronized(lock) {
             if (isFreshLocked(sessionId, sessionUpdatedAt, null)) entries[sessionId]?.outputs?.reply else null
-        }?.takeIf { it.isNotBlank() }?.let { return it }
+        }?.takeIf { it.isNotBlank() }
+        freshReply()?.let { return it }
         if (!canFetch) return null
-        val loaded = try { loader() } catch (e: CancellationException) { throw e } catch (_: Throwable) { null } ?: return null
-        put(sessionId, loaded, sessionUpdatedAt)
-        return loaded.reply?.takeIf { it.isNotBlank() }
+        fetchIfNeeded(sessionId, sessionUpdatedAt, force = true, loader = loader)
+        // A failed fetch can return stale outputs, and a revoked fetch can still return its result.
+        return freshReply()
     }
 
     /** Records one fetched [SessionOutputs] snapshot, emitting only when the cached map value changes. */
