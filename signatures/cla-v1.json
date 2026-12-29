@@ -8,6 +8,19 @@
       "created_at": "2026-12-20T15:17:43.817Z",
       "commentId": 7889200491,
       "commentUrl": "https://github.com/KettuAI/android/pull/479#issuecomment-7889200491"
+    },
+    {
+      "name": "chiamsun",
+      "id": 77107215,
+      "repository": "KettuAI/android",
+      "pullRequestNo": 995,
+      "prHeadSha": "1f7ef805df1c5f4dbc8cf357a2aa47b8656d0686",
+      "claVersion": "1.1",
+      "claCommitSha": "e51d3510aecb945fd29e456481221956ea204487",
+      "claDocumentSha": "e45f6b73deb7070b6e14f18135a88ef92bc91b7a",
+      "created_at": "2026-12-29T17:07:08.764Z",
+      "commentId": 8193317459,
+      "commentUrl": "https://github.com/KettuAI/android/pull/995#issuecomment-8193317459"
     }
   ]
 }
