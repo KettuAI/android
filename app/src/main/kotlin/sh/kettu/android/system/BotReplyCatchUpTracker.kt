@@ -211,7 +211,6 @@ internal class BotReplyCatchUpTracker(
 
             val items = replies.map { reply ->
                 val rawBody = cleanSnippet(fetchedBodiesBySession[reply.sessionId])
-                    ?: cleanSnippet(reply.fallbackBody)
                     ?: defaultBody
                 val itemTitle = if (showsDetails) reply.title.ifBlank { safeHost } else safeHost
                 val itemBody = if (showsDetails) rawBody else redactedBody

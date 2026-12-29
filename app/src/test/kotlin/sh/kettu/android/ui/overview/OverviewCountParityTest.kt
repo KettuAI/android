@@ -517,15 +517,13 @@ class OverviewCountParityTest {
             assertEquals(if (a > b) "0" else "1", cache.freshReplyOrFetch("s", 200.0) {})
         }
         assertNull(reply(Double.NaN) { cache.clear(); fresh })
-        assertTrue(cache.isFresh("s", 200.0))
-        cache.invalidateStamps()
+        assertTrue(cache.isFresh("s", 200.0)); cache.invalidateStamps()
         assertNull(reply(200.0) { kotlinx.coroutines.awaitCancellation() })
         assertNull(reply(200.0) { error("network") })
         async(start = CoroutineStart.UNDISPATCHED) { reply(200.0) { fresh } }.cancel()
         assertEquals(fresh, cache.fetchIfNeeded("s", 200.0) { SessionOutputs(reply = "duplicate") })
         assertNull(reply(300.0) { cache.remove("s"); fresh })
     }
-
     private companion object {
         const val BASE_NOW_MS = 1_800_000_000_000L
     }
