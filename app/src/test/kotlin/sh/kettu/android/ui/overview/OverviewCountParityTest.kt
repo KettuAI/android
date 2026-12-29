@@ -507,14 +507,14 @@ class OverviewCountParityTest {
         val fresh = SessionOutputs(reply = "new")
         suspend fun reply(at: Double, load: suspend () -> SessionOutputs) =
             cache.freshReplyOrFetch("s", at) { cache.fetchIfNeeded("s", at, scope = this, loader = load) }
-        for (stamp in listOf(100.0, 200.0)) {
-            val old = async(start = CoroutineStart.UNDISPATCHED) {
-                cache.fetchIfNeeded("s", 100.0, force = true) { kotlinx.coroutines.delay(1); SessionOutputs(reply = "old") }
+        for ((a, b) in listOf(200.0 to 200.0, 100.0 to 200.0, 200.0 to 100.0)) for (first in 0..1) {
+            val gates = List(2) { CompletableDeferred<SessionOutputs>() }
+            val loads = listOf(a, b).mapIndexed { i, at ->
+                if (i == 1 && a == b) cache.invalidateStamps()
+                async(start = CoroutineStart.UNDISPATCHED) { cache.fetchIfNeeded("s", at, force = true) { gates[i].await() } }
             }
-            if (stamp == 100.0) cache.invalidateStamps()
-            assertEquals("new", reply(stamp) { fresh })
-            assertEquals("old", old.await()?.reply)
-            assertEquals("new", cache.freshReplyOrFetch("s", stamp) {})
+            for (i in listOf(first, 1 - first)) { gates[i].complete(SessionOutputs(reply = "$i")); assertEquals("$i", loads[i].await()?.reply) }
+            assertEquals(if (a > b) "0" else "1", cache.freshReplyOrFetch("s", 200.0) {})
         }
         assertNull(reply(Double.NaN) { cache.clear(); fresh })
         assertTrue(cache.isFresh("s", 200.0))
