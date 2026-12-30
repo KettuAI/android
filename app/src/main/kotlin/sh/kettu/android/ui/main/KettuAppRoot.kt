@@ -176,6 +176,7 @@ import sh.kettu.android.ui.requests.RequestSheetHost
 import sh.kettu.android.ui.requests.RequestStoreObserver
 import sh.kettu.android.ui.requests.rememberGlobalWaitingEntries
 import sh.kettu.android.ui.search.SearchScreen
+import sh.kettu.android.ui.session.LocalReturnToOriginSession
 import sh.kettu.android.ui.session.LocalSessionActionBridge
 import sh.kettu.android.ui.session.SessionActionBridge
 import sh.kettu.android.ui.session.SessionScreen
@@ -325,6 +326,23 @@ fun KettuAppRoot(
         }
     }
 
+    val returnToOriginSession: (SessionRef) -> Unit = remember(app, backStacks) {
+        { originRef: SessionRef ->
+            app.setComputerMenuOpen(false)
+            val sec = app.state.value.section
+            val stack = backStacks[sec].orEmpty()
+            val target = AppRoute.Session(originRef)
+            val existingIdx = stack.indexOfLast { it == target }
+            val next = when {
+                existingIdx >= 0 -> stack.subList(0, existingIdx + 1)
+                stack.isNotEmpty() -> stack.dropLast(1) + target
+                else -> listOf(target)
+            }
+            backStacks[sec] = next
+            app.updateActiveNavigationSnapshot(backStacks.toMap())
+        }
+    }
+
     var tabletRequestBarVisible by remember { mutableStateOf(false) }
 
     // Handle contextual external navigation stacks planned by ExternalNavigationPlanner.
@@ -434,6 +452,7 @@ fun KettuAppRoot(
     CompositionLocalProvider(
         LocalDustCoordinator provides dustCoordinator,
         LocalSessionActionBridge provides sessionActionBridge,
+        LocalReturnToOriginSession provides returnToOriginSession,
     ) {
     Box(
         modifier = Modifier

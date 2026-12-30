@@ -141,6 +141,7 @@ import sh.kettu.android.ui.subagents.SubagentRow
 import sh.kettu.kit.client.artifacts
 import sh.kettu.kit.client.issue
 import sh.kettu.kit.client.pluginLinkCard
+import sh.kettu.kit.client.cancelTask
 import sh.kettu.kit.client.publishTaskWorkflow
 import sh.kettu.kit.client.saveTaskWorkflow
 import sh.kettu.kit.client.task
@@ -199,6 +200,9 @@ import sh.kettu.kit.model.SubagentEntry
 import sh.kettu.kit.model.SurfaceAccessEntry
 import sh.kettu.kit.model.TakeoverEntry
 import sh.kettu.kit.model.TaskDeliveryEntry
+import sh.kettu.kit.model.TaskStatus
+import sh.kettu.kit.model.TaskSummary
+import sh.kettu.kit.model.resolveActiveWorkflowStepName
 import sh.kettu.kit.model.ThoughtEntry
 import sh.kettu.kit.model.ThreadEntry
 import sh.kettu.kit.model.ToolContent
@@ -3783,23 +3787,41 @@ internal fun TaskDeliveryCard(
     onOpenUrl: (String) -> Unit,
     onToast: (String) -> Unit = {},
     projectRoots: List<String> = emptyList(),
+    onViewChanges: (() -> Unit)? = null,
 ) {
     val colors = Palette.colors
     val hostUi by host.state.collectAsState()
     val scope = rememberCoroutineScope()
+    val taskSummary = remember(hostUi.tasks, entry.taskId) { hostUi.tasks.firstOrNull { it.id == entry.taskId } }
+    val isOnline = hostUi.effectiveLinkVisual() == HostLinkVisual.Online
+    if (entry.status == TaskDeliveryEntry.Status.CANCELLED && taskSummary != null && entry.deliverables.isEmpty() && entry.written == null) {
+        OriginWorkflowStatusRow(
+            task = taskSummary.copy(status = TaskStatus.CANCELLED),
+            isOnline = isOnline,
+            onOpenWorkflow = { onNavigate(AppRoute.Task(TaskRef(host.id, entry.taskId))) },
+            onStopWorkflow = {},
+            onViewChanges = {
+                if (onViewChanges != null) {
+                    onViewChanges()
+                } else {
+                    onNavigate(AppRoute.Task(TaskRef(host.id, entry.taskId)))
+                }
+            },
+        )
+        return
+    }
     val isDone = entry.status == TaskDeliveryEntry.Status.DONE
     val headIcon = when (entry.status) {
         TaskDeliveryEntry.Status.DONE -> KettuIcon.CheckCircle
         TaskDeliveryEntry.Status.DROPPED -> KettuIcon.MinusCircle
-        TaskDeliveryEntry.Status.CANCELLED -> KettuIcon.XCircle
+        TaskDeliveryEntry.Status.CANCELLED -> KettuIcon.StopCircle
     }
     val headIconTint = if (isDone) colors.success else colors.ink3
     val endedLabel = when (entry.status) {
         TaskDeliveryEntry.Status.DONE -> KettuStrings.t("Task done")
         TaskDeliveryEntry.Status.DROPPED -> KettuStrings.t("Task ended as not worth doing")
-        TaskDeliveryEntry.Status.CANCELLED -> KettuStrings.t("Task cancelled")
+        TaskDeliveryEntry.Status.CANCELLED -> KettuStrings.t("Workflow stopped")
     }
-    val taskSummary = remember(hostUi.tasks, entry.taskId) { hostUi.tasks.firstOrNull { it.id == entry.taskId } }
     val factsText = KettuStrings.tf("%lld steps · %@", entry.steps, formatShortDuration(entry.durationMs))
 
     KettuCard(
@@ -4852,7 +4874,65 @@ internal fun WorkflowSuggestionTimelineCard(
     host: HostModel,
     onJumpToPendingRequest: (String) -> Unit,
     onNavigate: (AppRoute) -> Unit,
+    onOpenWorkflow: ((TaskSummary) -> Unit)? = null,
+    onStopWorkflow: ((TaskSummary) -> Unit)? = null,
+    onViewChanges: (() -> Unit)? = null,
 ) {
+    val startedTaskId = (suggestion.answer as? WorkflowSuggestion.Answer.Started)?.taskId
+    if (!startedTaskId.isNullOrBlank()) {
+        val hostUi by host.state.collectAsState()
+        val startedTask = remember(hostUi.tasks, startedTaskId) {
+            hostUi.tasks.firstOrNull { it.id == startedTaskId }
+        }
+        if (startedTask != null && (startedTask.status == TaskStatus.RUNNING || startedTask.status == TaskStatus.CANCELLED)) {
+            val scope = rememberCoroutineScope()
+            val isOnline = hostUi.effectiveLinkVisual() == HostLinkVisual.Online
+            var confirmStop by remember(startedTask.id) { mutableStateOf(false) }
+            OriginWorkflowStatusRow(
+                task = startedTask,
+                isOnline = isOnline,
+                onOpenWorkflow = {
+                    if (onOpenWorkflow != null) {
+                        onOpenWorkflow(startedTask)
+                    } else {
+                        onNavigate(AppRoute.Task(TaskRef(host.id, startedTask.id)))
+                    }
+                },
+                onStopWorkflow = {
+                    if (onStopWorkflow != null) {
+                        onStopWorkflow(startedTask)
+                    } else {
+                        confirmStop = true
+                    }
+                },
+                onViewChanges = {
+                    if (onViewChanges != null) {
+                        onViewChanges()
+                    } else {
+                        onNavigate(AppRoute.Task(TaskRef(host.id, startedTask.id)))
+                    }
+                },
+            )
+            if (confirmStop) {
+                val localeKey = if (KettuStrings.isChinese()) "zh-CN" else "en"
+                StopWorkflowConfirmDialog(
+                    taskTitle = startedTask.title.ifBlank { startedTask.workflowName },
+                    activeStepName = resolveActiveWorkflowStepName(startedTask, localeKey = localeKey),
+                    onDismiss = { confirmStop = false },
+                    onConfirm = {
+                        confirmStop = false
+                        scope.launch {
+                            runCatching {
+                                host.client.cancelTask(startedTask.id)
+                                host.refreshAll()
+                            }
+                        }
+                    },
+                )
+            }
+            return
+        }
+    }
     val (label, tone) = when (suggestion.answer) {
         WorkflowSuggestion.Answer.Waiting -> KettuStrings.t("Waiting for you (board)") to HistoryTone.Waiting
         is WorkflowSuggestion.Answer.Starting -> KettuStrings.t("Starting…") to HistoryTone.Waiting
@@ -4867,7 +4947,6 @@ internal fun WorkflowSuggestionTimelineCard(
         WorkflowSuggestion.Answer.Unknown,
         -> KettuStrings.t("Workflow") to HistoryTone.Neutral
     }
-    val startedTaskId = (suggestion.answer as? WorkflowSuggestion.Answer.Started)?.taskId
     RequestTimelineCardFrame(
         icon = KettuIcon.Workflow,
         title = suggestion.title?.takeIf { it.isNotBlank() } ?: suggestion.workflow.name,
