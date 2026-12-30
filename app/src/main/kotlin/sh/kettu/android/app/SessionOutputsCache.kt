@@ -87,7 +87,7 @@ internal class SessionOutputsCache(
                 return _outputs.value[sessionId]
             }
             inFlight[sessionId]?.takeIf { it.stamp == sessionUpdatedAt } ?: Load(sessionUpdatedAt).also { created ->
-                if (inFlight[sessionId]?.stamp?.let { it > sessionUpdatedAt } != true) inFlight[sessionId] = created
+                if (sessionUpdatedAt.isFinite() && inFlight[sessionId]?.stamp?.let { it.isFinite() && it > sessionUpdatedAt } != true) inFlight[sessionId] = created
                 owned = created
             }
         }
