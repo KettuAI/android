@@ -631,15 +631,17 @@ fun HomeScreen(
     }
     val onNewSessionForProject: (HomeProject) -> Unit = remember(onNavigate) {
         { item: HomeProject ->
-            onNavigate(
-                AppRoute.NewSession(
-                    NewSessionTarget(
-                        hostId = item.host.id,
-                        projectPath = item.project?.path,
-                        noProject = item.project == null,
+            if (item.canPinOrSortOnHost) {
+                onNavigate(
+                    AppRoute.NewSession(
+                        NewSessionTarget(
+                            hostId = item.host.id,
+                            projectPath = item.project?.path,
+                            noProject = item.project == null,
+                        ),
                     ),
-                ),
-            )
+                )
+            }
         }
     }
     val onMarkProjectRead: (HomeProject) -> Unit = remember {
@@ -831,7 +833,7 @@ fun HomeScreen(
         onOpenProjectPanel(item, SessionPanelKind.Terminal)
     }
     val onArchiveProjectItem: (HomeProject) -> Unit = { item ->
-        if (item.canManageRegisteredProject) {
+        if (item.canArchiveRegisteredProject) {
             item.project?.let { archivingProject = item.host to it }
         }
     }
@@ -867,6 +869,7 @@ fun HomeScreen(
             }
         } else {
             val registeredKeys = targetHost.state.value.projects
+                .filter { it.archivedAt == null }
                 .mapTo(HashSet()) { normalizeProjectPathKey(it.path) }
             val movedPath = initialIds.getOrNull(fromIdx)
                 ?.removePrefix(prefix)

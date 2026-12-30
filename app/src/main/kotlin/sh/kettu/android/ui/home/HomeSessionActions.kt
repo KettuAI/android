@@ -776,15 +776,17 @@ internal fun HomeProjectContextMenu(
 
         if (canManageProject && item.project != null) {
             HorizontalDivider(thickness = 0.5.dp, color = colors.line)
-            DropdownMenuItem(
-                text = { Text(KettuStrings.t("Archive project…"), style = KettuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.ink) },
-                leadingIcon = { KettuIconView(icon = KettuIcon.Archive, size = 16.dp, tint = colors.ink) },
-                enabled = online,
-                onClick = {
-                    onDismiss()
-                    onArchiveProject()
-                },
-            )
+            if (item.canArchiveRegisteredProject) {
+                DropdownMenuItem(
+                    text = { Text(KettuStrings.t("Archive project…"), style = KettuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.ink) },
+                    leadingIcon = { KettuIconView(icon = KettuIcon.Archive, size = 16.dp, tint = colors.ink) },
+                    enabled = online,
+                    onClick = {
+                        onDismiss()
+                        onArchiveProject()
+                    },
+                )
+            }
             DropdownMenuItem(
                 text = { Text(KettuStrings.t("Remove project…"), style = KettuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.danger) },
                 leadingIcon = { KettuIconView(icon = KettuIcon.Trash, size = 16.dp, tint = colors.danger) },

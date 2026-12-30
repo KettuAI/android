@@ -36,7 +36,9 @@ import org.junit.jupiter.api.Test
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.HostUiState
 import sh.kettu.android.ui.common.HostLinkVisual
+import sh.kettu.android.ui.projects.hasProjectSwitcherMenu
 import sh.kettu.android.ui.projects.resolveProjectPageTarget
+import sh.kettu.android.ui.projects.sameProjectPathTarget
 import sh.kettu.kit.core.HostChannel
 import sh.kettu.kit.core.HostEvent
 import sh.kettu.kit.core.KettuJson
@@ -795,19 +797,27 @@ class HomeProjectsCompletenessTest {
             val unregisteredFallbackRow = rows.first { it.project?.path == "/work/cli-tools" }
 
             assertFalse(noProjectRow.isRegisteredProject)
+            assertFalse(noProjectRow.isArchivedOnHost)
             assertFalse(noProjectRow.canManageRegisteredProject)
+            assertFalse(noProjectRow.canArchiveRegisteredProject)
             assertTrue(noProjectRow.canPinOrSortOnHost)
 
             assertTrue(activeRow.isRegisteredProject)
+            assertFalse(activeRow.isArchivedOnHost)
             assertTrue(activeRow.canManageRegisteredProject)
+            assertTrue(activeRow.canArchiveRegisteredProject)
             assertTrue(activeRow.canPinOrSortOnHost)
 
             assertTrue(archivedFallbackRow.isRegisteredProject)
+            assertTrue(archivedFallbackRow.isArchivedOnHost)
             assertTrue(archivedFallbackRow.canManageRegisteredProject)
+            assertFalse(archivedFallbackRow.canArchiveRegisteredProject)
             assertTrue(archivedFallbackRow.canPinOrSortOnHost)
 
             assertFalse(unregisteredFallbackRow.isRegisteredProject)
+            assertFalse(unregisteredFallbackRow.isArchivedOnHost)
             assertFalse(unregisteredFallbackRow.canManageRegisteredProject)
+            assertFalse(unregisteredFallbackRow.canArchiveRegisteredProject)
             assertFalse(unregisteredFallbackRow.canPinOrSortOnHost)
 
             // Opening the unregistered fallback row keeps its folder name and live sessions
@@ -815,32 +825,84 @@ class HomeProjectsCompletenessTest {
             val fallbackTarget = resolveProjectPageTarget(h, state, rows, "/work/cli-tools")
             assertNull(fallbackTarget.registeredProject)
             assertEquals("cli-tools", fallbackTarget.displayProject?.name)
+            assertEquals("/work/cli-tools", fallbackTarget.canonicalPath)
+            assertNull(fallbackTarget.newSessionProjectPath)
             assertEquals(listOf("s-unreg"), fallbackTarget.currentItem.nodes.map { it.parentId })
             assertFalse(fallbackTarget.isGone)
             assertFalse(fallbackTarget.isRegisteredProject)
+            assertFalse(fallbackTarget.canArchiveProject)
             assertFalse(fallbackTarget.canSortOnHost)
 
-            // Opening a registered project with a trailing slash still resolves as registered.
-            val registeredTarget = resolveProjectPageTarget(h, state, rows, "/work/quantdesk/")
+            // Opening an archived registered project keeps management/remove available but hides Archive.
+            val archivedTarget = resolveProjectPageTarget(h, state, rows, "/work/legacy/")
+            assertNotNull(archivedTarget.registeredProject)
+            assertEquals("/work/legacy", archivedTarget.canonicalPath)
+            assertFalse(archivedTarget.canArchiveProject)
+            assertFalse(archivedTarget.isGone)
+
+            // Opening a registered project with a trailing slash resolves to the exact stored path
+            // so NewSessionScreen's exact-equality check selects it instead of a more recent project.
+            val otherRecent = Project(path = "/work/other", name = "other", lastOpenedAt = 9_000.0)
+            val composerState = hostState(
+                h,
+                projects = listOf(activeProject, otherRecent),
+                sessions = listOf(session("s-active", "/work/quantdesk", updatedAt = 3_000.0)),
+            )
+            val composerRows = HomeProject.rowsForHost(h, composerState)
+            val registeredTarget = resolveProjectPageTarget(h, composerState, composerRows, "/work/quantdesk/")
             assertNotNull(registeredTarget.registeredProject)
             assertEquals("/work/quantdesk", registeredTarget.registeredProject?.path)
+            assertEquals("/work/quantdesk", registeredTarget.canonicalPath)
+            assertEquals("/work/quantdesk", registeredTarget.newSessionProjectPath)
+            assertTrue(registeredTarget.canArchiveProject)
             assertFalse(registeredTarget.isGone)
             assertTrue(registeredTarget.isRegisteredProject)
             assertTrue(registeredTarget.canSortOnHost)
+            val availableComposerPaths = composerState.projects
+                .filterNot { it.missing || it.archivedAt != null }
+                .map { it.path }
+            assertTrue(registeredTarget.newSessionProjectPath in availableComposerPaths)
+            assertFalse("/work/quantdesk/" in availableComposerPaths)
 
-            // Opening a path that is neither registered nor backed by live nodes reports gone.
-            val goneTarget = resolveProjectPageTarget(h, state, rows, "/work/deleted-proj")
+            // Opening a path that is neither registered nor backed by live nodes reports gone,
+            // while keeping the header switcher enabled when even one other Home project exists.
+            val singleOtherState = hostState(h, projects = listOf(activeProject))
+            val singleOtherRows = HomeProject.rowsForHost(h, singleOtherState)
+            val goneTarget = resolveProjectPageTarget(h, singleOtherState, singleOtherRows, "/work/deleted-proj")
             assertNull(goneTarget.registeredProject)
             assertNull(goneTarget.displayProject)
+            assertNull(goneTarget.canonicalPath)
+            assertNull(goneTarget.newSessionProjectPath)
             assertTrue(goneTarget.isGone)
             assertFalse(goneTarget.canSortOnHost)
+            assertTrue(
+                hasProjectSwitcherMenu(
+                    switcherChoices = singleOtherRows,
+                    activePath = "/work/deleted-proj",
+                    registeredProject = goneTarget.registeredProject,
+                ),
+            )
+            assertFalse(
+                hasProjectSwitcherMenu(
+                    switcherChoices = emptyList(),
+                    activePath = "/work/deleted-proj",
+                    registeredProject = goneTarget.registeredProject,
+                ),
+            )
 
             // Opening No project remains valid and sortable.
             val noProjectTarget = resolveProjectPageTarget(h, state, rows, null)
             assertNull(noProjectTarget.registeredProject)
             assertNull(noProjectTarget.displayProject)
+            assertNull(noProjectTarget.newSessionProjectPath)
             assertFalse(noProjectTarget.isGone)
             assertTrue(noProjectTarget.canSortOnHost)
+
+            // Normalized path equality handles trailing slashes and Windows slash/case variants.
+            assertTrue(sameProjectPathTarget("/work/quantdesk/", "/work/quantdesk"))
+            assertTrue(sameProjectPathTarget("""C:\Users\Dev\App\""", "c:/users/dev/app"))
+            assertFalse(sameProjectPathTarget("/work/quantdesk", null))
+            assertTrue(sameProjectPathTarget(null, null))
         } finally {
             h.stop()
         }

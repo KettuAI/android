@@ -532,4 +532,53 @@ class WorkflowTaskHomeTreeTest {
             host.stop()
         }
     }
+
+    @Test
+    fun `user workflow task under unregistered kettu-prefixed path is not hidden by Bot path heuristic`() {
+        val host = testHost()
+        try {
+            val kettuPrefixedUserPath = "/work/kettu-plugins/bots/demo/workspace"
+            val userOrigin = SessionSummary(
+                id = "sess-user-kettu-plugins",
+                agentId = "codex",
+                projectPath = kettuPrefixedUserPath,
+                title = "Build plugin demo",
+                status = SessionStatus.READY,
+                origin = SessionOrigin.USER,
+                createdAt = 1_000.0,
+                updatedAt = 1_500.0,
+            )
+            val userTask = TaskSummary(
+                id = "task-user-kettu-plugins",
+                projectPath = kettuPrefixedUserPath,
+                title = "Ship plugin demo",
+                workflowId = "wf-1",
+                workflowName = "Feature flow",
+                status = TaskStatus.DONE,
+                from = TaskFrom(sessionId = userOrigin.id),
+                createdAt = 1_600.0,
+                updatedAt = 2_000.0,
+            )
+            val state = HostUiState(
+                id = host.id,
+                name = host.knownHost.name,
+                linkVisual = HostLinkVisual.Online,
+                sessions = listOf(userOrigin),
+                tasks = listOf(userTask),
+                loaded = true,
+            )
+
+            assertTrue(
+                isBotWorkspaceDirectoryPath(kettuPrefixedUserPath),
+                "Path heuristic alone matches kettu- prefix; USER origin must short-circuit it",
+            )
+            val tree = buildHostHomeTree(host, state)
+            assertEquals(listOf("task-user-kettu-plugins"), tree.map { it.parentId })
+            val rows = HomeProject.rowsForHost(host, state)
+            assertEquals(listOf(kettuPrefixedUserPath), rows.map { it.project?.path })
+            assertEquals(listOf("task-user-kettu-plugins"), rows.single().nodes.map { it.parentId })
+        } finally {
+            host.stop()
+        }
+    }
 }

@@ -361,13 +361,18 @@ internal class HostHomeDerivedCache(
     val host: HostModel,
     val state: HostUiState,
     val tree: List<HomeNode>,
+    /**
+     * Bot-workspace workflow tasks excluded from the normal Home project tree, retained so global
+     * Needs-you counters and [RequestStore] still surface waiting Bot workflows.
+     */
+    val hiddenBotTaskNodes: List<HomeNode> = emptyList(),
 ) {
     val projects: List<HomeProject> by lazy(LazyThreadSafetyMode.PUBLICATION) {
         HomeProject.computeRowsForHost(host = host, state = state, tree = tree)
     }
 
     val overviewAttentionCount: Int by lazy(LazyThreadSafetyMode.PUBLICATION) {
-        tree.count { it.needsYou }
+        tree.count { it.needsYou } + hiddenBotTaskNodes.count { it.needsYou }
     }
 
     val runningCount: Int by lazy(LazyThreadSafetyMode.PUBLICATION) {
@@ -399,6 +404,9 @@ internal class HostHomeDerivedCache(
         for (node in tree) {
             total += node.requestsCount
         }
+        for (node in hiddenBotTaskNodes) {
+            total += node.requestsCount
+        }
         total
     }
 }
@@ -409,10 +417,12 @@ internal fun hostHomeDerivedCache(host: HostModel, state: HostUiState): HostHome
     if (existing != null && existing.state === state) {
         return existing
     }
+    val (tree, hiddenBotTasks) = computeHostHomeTrees(host, state)
     val fresh = HostHomeDerivedCache(
         host = host,
         state = state,
-        tree = computeHostHomeTree(host, state),
+        tree = tree,
+        hiddenBotTaskNodes = hiddenBotTasks,
     )
     host.homeDerivedCache = fresh
     return fresh
@@ -422,7 +432,16 @@ internal fun hostHomeDerivedCache(host: HostModel, state: HostUiState): HostHome
 internal fun buildHostHomeTree(host: HostModel, state: HostUiState): List<HomeNode> =
     hostHomeDerivedCache(host, state).tree
 
-private fun computeHostHomeTree(host: HostModel, state: HostUiState): List<HomeNode> {
+/**
+ * Builds all top-level nodes that can carry user-attention requests on one host: the normal
+ * Home/Project tree plus Bot-workspace workflow tasks excluded from project rows.
+ */
+internal fun buildHostAttentionTree(host: HostModel, state: HostUiState): List<HomeNode> {
+    val cached = hostHomeDerivedCache(host, state)
+    return if (cached.hiddenBotTaskNodes.isEmpty()) cached.tree else cached.tree + cached.hiddenBotTaskNodes
+}
+
+private fun computeHostHomeTrees(host: HostModel, state: HostUiState): Pair<List<HomeNode>, List<HomeNode>> {
     val liveSessions = LazyListKeyUtils.deduplicateByKey(
         state.sessions.filter {
             it.prepared == null && !state.isSessionArchived(it.id) && !it.isHiddenFromNormalProjectList
@@ -471,7 +490,7 @@ private fun computeHostHomeTree(host: HostModel, state: HostUiState): List<HomeN
 
     val registeredProjectPaths = registeredProjectPathKeys(state.projects)
     val botIds = state.bots.mapTo(HashSet(state.bots.size)) { it.id }
-    val visibleLiveTasks = liveTasks.filterNot { task ->
+    val (hiddenBotTasks, visibleLiveTasks) = liveTasks.partition { task ->
         isBotWorkflowTask(
             task = task,
             allSessionsById = allSessionsById,
@@ -517,11 +536,9 @@ private fun computeHostHomeTree(host: HostModel, state: HostUiState): List<HomeN
         )
     }
 
-    for (task in visibleLiveTasks) {
+    fun buildTaskNode(task: TaskSummary, originSummary: SessionSummary?): HomeNode {
         val seen = mutableSetOf<String>()
         val childRows = mutableListOf<HomeChild>()
-        val originId = taskOrigins[task.id]
-        val originSummary = originId?.let { byId[it] }
         if (originSummary != null) {
             seen.add(originSummary.id)
             childRows.add(
@@ -566,18 +583,27 @@ private fun computeHostHomeTree(host: HostModel, state: HostUiState): List<HomeN
             registeredProjectPaths = registeredProjectPaths,
             scratchSessionPaths = scratchSessionPaths,
         )
-        nodes.add(
-            HomeNode(
-                host = host,
-                hostState = state,
-                task = task,
-                children = childRows,
-                taskScratch = scratchTask,
-            ),
+        return HomeNode(
+            host = host,
+            hostState = state,
+            task = task,
+            children = childRows,
+            taskScratch = scratchTask,
         )
     }
 
-    return nodes.sortedByDescending { it.updatedAt }
+    for (task in visibleLiveTasks) {
+        val originSummary = taskOrigins[task.id]?.let { byId[it] }
+        nodes.add(buildTaskNode(task, originSummary))
+    }
+
+    val hiddenBotTaskNodes = if (hiddenBotTasks.isEmpty()) {
+        emptyList()
+    } else {
+        hiddenBotTasks.map { buildTaskNode(it, originSummary = null) }.sortedByDescending { it.updatedAt }
+    }
+
+    return nodes.sortedByDescending { it.updatedAt } to hiddenBotTaskNodes
 }
 
 /**
@@ -691,8 +717,8 @@ internal fun isBotWorkflowTask(
     if (normalizedPath.isNotEmpty() && normalizedPath in registeredProjectPaths) return false
 
     val fromSid = task.from?.sessionId?.takeIf { it.isNotBlank() }
+    val originSession = fromSid?.let { allSessionsById[it] }
     if (fromSid != null) {
-        val originSession = allSessionsById[fromSid]
         if (originSession != null && (originSession.isBotMain || originSession.isBotWork)) {
             return true
         }
@@ -706,6 +732,10 @@ internal fun isBotWorkflowTask(
         if (stepSession != null && (stepSession.isBotMain || stepSession.isBotWork)) {
             return true
         }
+    }
+
+    if (originSession != null && originSession.origin == SessionOrigin.USER) {
+        return false
     }
 
     return isBotWorkspaceDirectoryPath(task.projectPath, botIds)

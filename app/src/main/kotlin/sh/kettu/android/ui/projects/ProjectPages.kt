@@ -210,6 +210,18 @@ private data class ProjectBotWorkItem(
 )
 
 /**
+ * Normalized equality for project route targets (`null` for No project, or POSIX/Windows path
+ * comparison ignoring trailing slashes and Windows slash/case variations).
+ */
+internal fun sameProjectPathTarget(a: String?, b: String?): Boolean {
+    if (a == b) return true
+    if (a == null || b == null) return false
+    val ka = normalizeProjectPathKey(a)
+    val kb = normalizeProjectPathKey(b)
+    return ka.isNotEmpty() && ka == kb
+}
+
+/**
  * Resolved project-page target separating host-registered projects (`projects.list`) from
  * synthetic Home fallback rows (live sessions/tasks in an unregistered folder) and truly gone
  * projects.
@@ -222,6 +234,12 @@ internal data class ResolvedProjectPageTarget(
 ) {
     val isRegisteredProject: Boolean get() = registeredProject != null
     val canSortOnHost: Boolean get() = !isGone && currentItem.canPinOrSortOnHost
+    /** Canonical project path when known (registered project takes precedence over fallback). */
+    val canonicalPath: String? get() = registeredProject?.path ?: displayProject?.path
+    /** Exact registered path to pass into [NewSessionTarget], or `null` for `No project`. */
+    val newSessionProjectPath: String? get() = registeredProject?.path
+    /** True when `projects.archive` can run (registered and not already archived on the host). */
+    val canArchiveProject: Boolean get() = registeredProject != null && registeredProject.archivedAt == null
 }
 
 internal fun resolveProjectPageTarget(
@@ -254,6 +272,7 @@ internal fun resolveProjectPageTarget(
         project = displayProject,
         nodes = emptyList(),
         isRegisteredProject = isRegistered,
+        isArchivedOnHost = registeredProject?.archivedAt != null,
     )
     return ResolvedProjectPageTarget(
         registeredProject = registeredProject,
@@ -262,6 +281,18 @@ internal fun resolveProjectPageTarget(
         isGone = activePath != null && displayProject == null,
     )
 }
+
+/**
+ * Whether the project header title switcher should be clickable: whenever the current project is
+ * registered (the menu also offers Edit project) or at least one different switcher target exists
+ * (including when the current project disappeared and only one other Home row remains).
+ */
+internal fun hasProjectSwitcherMenu(
+    switcherChoices: List<HomeProject>,
+    activePath: String?,
+    registeredProject: Project?,
+): Boolean = registeredProject != null ||
+    switcherChoices.any { !sameProjectPathTarget(it.project?.path, activePath) }
 
 /**
  * Full Project / No project screen (1:1 parity with iOS `ProjectPage.swift` & `NoProjectPage.swift`):
@@ -334,6 +365,7 @@ fun ProjectPageScreen(
     }
     val project = resolvedTarget.registeredProject
     val displayProject = resolvedTarget.displayProject
+    val canonicalPath = resolvedTarget.canonicalPath
     val currentItem = resolvedTarget.currentItem
     val isGone = resolvedTarget.isGone
     val isRepo = gitStatus?.repo != null || displayProject?.isRepository == true
@@ -347,26 +379,22 @@ fun ProjectPageScreen(
     }
 
     val switcherChoices = remember(hostProjects, currentItem, activePath, isGone) {
-        val targetKey = activePath?.let(::normalizeProjectPathKey)?.takeIf { it.isNotEmpty() }
-        val alreadyListed = hostProjects.any { row ->
-            val p = row.project?.path
-            p == activePath || (targetKey != null && p != null && normalizeProjectPathKey(p) == targetKey)
-        }
+        val alreadyListed = hostProjects.any { row -> sameProjectPathTarget(row.project?.path, activePath) }
         if (alreadyListed || isGone) hostProjects
         else listOf(currentItem) + hostProjects
     }
-    val hasTitleMenu = switcherChoices.size > 1 || project != null
+    val hasTitleMenu = hasProjectSwitcherMenu(switcherChoices, activePath, project)
 
     // 仅当本项目内确实存在活跃 Bot 工作会话时才跨主机匹配所属 Bot，避免常态订阅全主机状态
-    val activeBotSessions = remember(activePath, hostState.sessions) {
-        val path = activePath ?: return@remember emptyList()
+    val activeBotSessions = remember(activePath, canonicalPath, hostState.sessions) {
+        val path = canonicalPath ?: activePath ?: return@remember emptyList()
         hostState.sessions
             .filter { s ->
                 s.isBotWork &&
                     s.archivedAt == null &&
                     (s.isWorking || s.isWaitingUser) &&
                     !s.scratch &&
-                    s.projectPath == path
+                    sameProjectPathTarget(s.projectPath, path)
             }
             .sortedByDescending { it.updatedAt }
     }
@@ -389,8 +417,8 @@ fun ProjectPageScreen(
     }
 
     // Worktrees created by Kettu for live sessions in this project
-    val worktreesByPath = remember(activePath, hostState.sessions) {
-        val path = activePath ?: return@remember emptyMap()
+    val worktreesByPath = remember(activePath, canonicalPath, hostState.sessions) {
+        val path = canonicalPath ?: activePath ?: return@remember emptyMap()
         ProjectRemoval.sessions(host, path)
             .filterNot { hostState.isSessionArchived(it.id) }
             .mapNotNull { it.worktree }
@@ -417,9 +445,13 @@ fun ProjectPageScreen(
         )
     }
 
-    val archivedCount = remember(hostState.archivedSessions, activePath) {
-        hostState.archivedSessions.count { s ->
-            if (activePath != null) !s.scratch && s.projectPath == activePath else s.scratch
+    val archivedCount = remember(hostState.archivedSessions, activePath, displayProject, currentItem) {
+        when {
+            activePath == null -> hostState.archivedSessions.count { it.scratch }
+            displayProject != null -> currentItem.archivedCount
+            else -> hostState.archivedSessions.count { s ->
+                !s.scratch && sameProjectPathTarget(s.projectPath, activePath)
+            }
         }
     }
 
@@ -457,6 +489,7 @@ fun ProjectPageScreen(
     val defaultAgentBadge = remember(
         host.id,
         activePath,
+        canonicalPath,
         hostState.agents,
         hostState.agentOptions,
         hostState.defaultAgentId,
@@ -467,12 +500,12 @@ fun ProjectPageScreen(
     ) {
         resolveNewSessionEntryBadge(
             hostState = hostState,
-            projectPath = activePath,
+            projectPath = canonicalPath ?: activePath,
         )
     }
 
     fun switchInPlace(nextPath: String?) {
-        if (nextPath == activePath) return
+        if (sameProjectPathTarget(nextPath, activePath)) return
         activePath = nextPath
         query = ""
         openedSwipeKey = null
@@ -619,6 +652,7 @@ fun ProjectPageScreen(
                     displayProject = displayProject,
                     pinSpec = projectPinSpec,
                     canSortOnHost = resolvedTarget.canSortOnHost,
+                    canArchiveProject = resolvedTarget.canArchiveProject,
                     currentSessionSort = currentItem.currentSessionSort,
                     isRepo = isRepo,
                     sessionCount = allNodes.size,
@@ -673,7 +707,7 @@ fun ProjectPageScreen(
                     onBack = onBack,
                     onOpenPanel = { kind ->
                         val sid = currentItem.panelSession?.id
-                        val path = activePath
+                        val path = project?.path ?: canonicalPath
                         if (sid != null) {
                             onNavigate(AppRoute.SessionPanel(SessionRef(host.id, sid), kind))
                         } else if (path != null && (kind == SessionPanelKind.Files || kind == SessionPanelKind.Changes)) {
@@ -688,12 +722,14 @@ fun ProjectPageScreen(
                         }
                     },
                     onOpenWorktreeSettings = {
-                        activePath?.let { onNavigate(AppRoute.ProjectWorktreeSettings(host.id, it)) }
+                        project?.path?.let { onNavigate(AppRoute.ProjectWorktreeSettings(host.id, it)) }
                     },
                     onOpenWorktrees = {
-                        activePath?.let { onNavigate(AppRoute.ProjectWorktrees(host.id, it)) }
+                        project?.path?.let { onNavigate(AppRoute.ProjectWorktrees(host.id, it)) }
                     },
-                    onArchiveProject = { archivingProjectOpen = true },
+                    onArchiveProject = {
+                        if (resolvedTarget.canArchiveProject) archivingProjectOpen = true
+                    },
                     onRemoveProject = { removingOpen = true },
                 )
 
@@ -724,6 +760,21 @@ fun ProjectPageScreen(
                                         style = KettuType.rowTitle,
                                         color = colors.ink2,
                                     )
+                                    if (archivedCount > 0) {
+                                        Spacer(modifier = Modifier.height(10.dp))
+                                        ProjectArchivedFootRow(
+                                            count = archivedCount,
+                                            onClick = {
+                                                onNavigate(
+                                                    AppRoute.ArchivedSessions(
+                                                        hostId = host.id,
+                                                        projectPath = canonicalPath ?: activePath,
+                                                        noProject = false,
+                                                    ),
+                                                )
+                                            },
+                                        )
+                                    }
                                 }
                             }
                         } else {
@@ -780,7 +831,7 @@ fun ProjectPageScreen(
                                                     onNavigate(
                                                         AppRoute.ArchivedSessions(
                                                             hostId = host.id,
-                                                            projectPath = activePath,
+                                                            projectPath = canonicalPath ?: activePath,
                                                             noProject = activePath == null,
                                                         ),
                                                     )
@@ -900,7 +951,7 @@ fun ProjectPageScreen(
                                                     onNavigate(
                                                         AppRoute.ArchivedSessions(
                                                             hostId = host.id,
-                                                            projectPath = activePath,
+                                                            projectPath = canonicalPath ?: activePath,
                                                             noProject = activePath == null,
                                                         ),
                                                     )
@@ -928,7 +979,7 @@ fun ProjectPageScreen(
                                     AppRoute.NewSession(
                                         NewSessionTarget(
                                             hostId = host.id,
-                                            projectPath = activePath,
+                                            projectPath = resolvedTarget.newSessionProjectPath,
                                             noProject = activePath == null,
                                         ),
                                     ),
@@ -964,13 +1015,13 @@ fun ProjectPageScreen(
             host = host,
             project = project,
             onDismiss = { editingProjectOpen = false },
-            isParentPageStillShowing = { screenActive.get() && activePath == editedPath },
+            isParentPageStillShowing = { screenActive.get() && sameProjectPathTarget(activePath, editedPath) },
             onRemoved = onBack,
         )
     }
 
     // Archive project confirmation dialog with Undo toast
-    if (archivingProjectOpen && project != null) {
+    if (archivingProjectOpen && project != null && resolvedTarget.canArchiveProject) {
         ArchiveProjectConfirmDialog(
             app = app,
             host = host,
@@ -1003,7 +1054,7 @@ fun ProjectPageScreen(
             host = host,
             project = project,
             onDismiss = { removingOpen = false },
-            isOriginStillShowing = { screenActive.get() && activePath == removedPath },
+            isOriginStillShowing = { screenActive.get() && sameProjectPathTarget(activePath, removedPath) },
             onRemoved = onBack,
         )
     }
@@ -1012,7 +1063,7 @@ fun ProjectPageScreen(
     if (activeBotsOpen) {
         ProjectBotsAtWorkSheet(
             host = host,
-            projectName = project?.name ?: KettuStrings.t("Project"),
+            projectName = displayProject?.name ?: KettuStrings.t("Project"),
             items = botsAtWork,
             onDismiss = { activeBotsOpen = false },
             onOpenSession = { sid ->
@@ -1201,6 +1252,7 @@ private fun ProjectTopBar(
     displayProject: Project?,
     pinSpec: PinMenuSpec?,
     canSortOnHost: Boolean,
+    canArchiveProject: Boolean,
     currentSessionSort: SessionSort,
     isRepo: Boolean,
     sessionCount: Int,
@@ -1361,7 +1413,7 @@ private fun ProjectTopBar(
                     ) {
                     switcherChoices.forEach { choice ->
                         val choicePath = choice.project?.path
-                        val isCurrent = choicePath == activePath
+                        val isCurrent = sameProjectPathTarget(choicePath, activePath)
                         val sessLabel = KettuStrings.tf("%d sessions", choice.nodes.size)
                         val subtitle = if (choice.project != null && choice.project.name in duplicateNames) {
                             "${shortenPath(choice.project.path)} · $sessLabel"
@@ -1620,15 +1672,17 @@ private fun ProjectTopBar(
                                     },
                                 )
                                 HorizontalDivider(thickness = 0.5.dp, color = colors.line)
-                                DropdownMenuItem(
-                                    text = { Text(KettuStrings.t("Archive project…"), style = KettuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.ink) },
-                                    leadingIcon = { KettuIconView(icon = KettuIcon.Archive, size = 16.dp, tint = colors.ink) },
-                                    enabled = online,
-                                    onClick = {
-                                        onMoreMenuChange(false)
-                                        onArchiveProject()
-                                    },
-                                )
+                                if (canArchiveProject) {
+                                    DropdownMenuItem(
+                                        text = { Text(KettuStrings.t("Archive project…"), style = KettuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.ink) },
+                                        leadingIcon = { KettuIconView(icon = KettuIcon.Archive, size = 16.dp, tint = colors.ink) },
+                                        enabled = online,
+                                        onClick = {
+                                            onMoreMenuChange(false)
+                                            onArchiveProject()
+                                        },
+                                    )
+                                }
                                 DropdownMenuItem(
                                     text = { Text(KettuStrings.t("Remove project…"), style = KettuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.danger) },
                                     leadingIcon = { KettuIconView(icon = KettuIcon.Trash, size = 16.dp, tint = colors.danger) },

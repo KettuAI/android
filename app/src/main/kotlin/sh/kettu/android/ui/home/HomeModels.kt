@@ -152,11 +152,16 @@ internal data class HomeProject(
      * sessions/tasks in an unregistered folder.
      */
     val isRegisteredProject: Boolean = project != null,
+    /** Whether this project is currently archived on the host (e.g. an archived-project fallback row). */
+    val isArchivedOnHost: Boolean = project?.archivedAt != null,
 ) {
     val id: String = "${host.id}/${project?.path ?: ":none"}"
 
-    /** True when host `projects.*` management RPCs (edit, archive, remove, worktree) can run. */
+    /** True when host `projects.*` management RPCs (edit, remove, worktree) can run. */
     val canManageRegisteredProject: Boolean get() = project != null && isRegisteredProject
+
+    /** True when `projects.archive` can run (registered and not already archived on the host). */
+    val canArchiveRegisteredProject: Boolean get() = canManageRegisteredProject && !isArchivedOnHost
 
     /** True when host pin and session-sort RPCs can run (registered projects and `No project`). */
     val canPinOrSortOnHost: Boolean get() = project == null || isRegisteredProject
@@ -433,6 +438,7 @@ internal data class HomeProject(
                         project = null,
                         nodes = scratch.sortedWith(latestFirst),
                         isRegisteredProject = false,
+                        isArchivedOnHost = false,
                     ),
                 )
             }
@@ -464,6 +470,7 @@ internal data class HomeProject(
                         project = project,
                         nodes = list,
                         isRegisteredProject = true,
+                        isArchivedOnHost = false,
                     ),
                 )
             }
@@ -491,6 +498,7 @@ internal data class HomeProject(
                         project = fallbackProject,
                         nodes = sortedNodes,
                         isRegisteredProject = archivedMatch != null,
+                        isArchivedOnHost = archivedMatch != null,
                     )
                 }.sortedWith(
                     compareByDescending<HomeProject> { it.updatedAt }
