@@ -2942,7 +2942,7 @@ class SessionModel(
                     ProviderSelectionDecision.ApplySameProtocol -> true
                     else -> false
                 }
-                val notice = if (undo == null && decision == ProviderSelectionDecision.ApplySameProtocol) {
+                val notice = if (decision == ProviderSelectionDecision.ApplySameProtocol && cur.hasTurns) {
                     SessionProviderNotice(
                         target = nextTarget,
                         targetOrigin = host.state.value.switchOrigin(currentAgentId, nextView, selection.modelId),
@@ -2974,7 +2974,9 @@ class SessionModel(
                         picks
                     }
 
-                fun SessionUiState.rollbackNotice() = if (pendingSwitchAgentId == null) undo else providerSwitchNotice
+                val sendGeneration = composerSendGeneration.get()
+                fun SessionUiState.settledNotice(value: SessionProviderNotice?) = providerSwitchNotice
+                    ?: value?.takeIf { pendingSwitchAgentId == null && sendGeneration == composerSendGeneration.get() }
                 var clearedStagedSwitch = false
                 _state.update { state ->
                     val clearedSwitch = if (state.pendingSwitchAgentId == currentAgentId) {
@@ -2998,7 +3000,7 @@ class SessionModel(
                     clearedSwitch.copy(
                         hasOptimisticProvider = true,
                         optimisticProvider = nextView,
-                        providerSwitchNotice = notice,
+                        providerSwitchNotice = null,
                         pendingConfigPicks = nextPicks,
                     )
                 }
@@ -3038,6 +3040,7 @@ class SessionModel(
                                 state.copy(
                                     hasOptimisticProvider = false,
                                     optimisticProvider = null,
+                                    providerSwitchNotice = state.settledNotice(notice.takeIf { undo == null }),
                                     pendingConfigPicks = clearOptimisticModelPick(state.pendingConfigPicks),
                                 )
                             }
@@ -3048,7 +3051,7 @@ class SessionModel(
                                 state.copy(
                                     hasOptimisticProvider = false,
                                     optimisticProvider = null,
-                                    providerSwitchNotice = state.rollbackNotice(),
+                                    providerSwitchNotice = state.settledNotice(undo),
                                     pendingConfigPicks = clearOptimisticModelPick(state.pendingConfigPicks),
                                 )
                             }
@@ -3060,7 +3063,7 @@ class SessionModel(
                                 state.copy(
                                     hasOptimisticProvider = false,
                                     optimisticProvider = null,
-                                    providerSwitchNotice = state.rollbackNotice(),
+                                    providerSwitchNotice = state.settledNotice(undo),
                                     pendingConfigPicks = clearOptimisticModelPick(state.pendingConfigPicks),
                                 )
                             }
@@ -3078,11 +3081,11 @@ class SessionModel(
             return
         }
         val handoff = notice.mode == SessionProviderNotice.Mode.HANDOFF
-        val (prev) = AgentProviderRouting.decideUndo(handoff, notice.previousProvider) ?: run {
+        val source = AgentProviderRouting.decideUndo(handoff, notice.previousProvider) ?: run {
             cancelAgentSwitch()
             return
         }
-        if (_state.value.hasOptimisticProvider) return
+        val prev = source.viewOrNull
         val providerRecord = prev?.let { host.providerById(it.providerId) }
         if (prev != null && providerRecord == null) {
             host.reportActionError(KettuStrings.tf("%@ is unavailable", prev.model))

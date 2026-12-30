@@ -63,9 +63,6 @@ sealed class ProviderSelectionDecision {
     data class StageHandoff(val reason: ProviderHandoffReason) : ProviderSelectionDecision()
 }
 
-/** An applied switch can be reverted to a custom provider or to Official (null). */
-data class ProviderUndoDecision(val provider: SessionProviderView?)
-
 /**
  * Pure routing, switch classification, and dynamic effort helpers aligned with desktop
  * `src/shared/agent-providers.ts` and `src/shared/provider-switch-policy.ts`.
@@ -287,9 +284,9 @@ object AgentProviderRouting {
         }
     }
 
-    /** A staged handoff is cancelled locally, so there is no revert to apply. */
-    fun decideUndo(isHandoff: Boolean, previousProvider: SessionProviderView?): ProviderUndoDecision? =
-        if (isHandoff) null else ProviderUndoDecision(previousProvider)
+    /** Cancel a staged handoff locally (null) or restore the previous custom or Official source. */
+    fun decideUndo(isHandoff: Boolean, previousProvider: SessionProviderView?): SessionProviderArg? =
+        if (isHandoff) null else previousProvider?.let(SessionProviderArg::Provider) ?: SessionProviderArg.Official
 
     /** Four-layer authoritative precedence for the effective session provider shown in UI. */
     fun resolveEffectiveProvider(
