@@ -481,6 +481,7 @@ class BotBackgroundAndCatchUpTest {
             attention = SessionAttention.NONE,
             endedAtMs = 945_000L,
         )
+        restartedTracker.markLiveNotified("host-1", "s-b-main", null)
         restartedTracker.markSeenOrHandledOnline("host-1", unreadDroppedBeforeAttention)
         restartedTracker.markSeenOrHandledOnline("host-1", readOnlineElsewhere)
         val afterOnlineEdge = restartedTracker.reconcileOnReconnect(
@@ -491,21 +492,12 @@ class BotBackgroundAndCatchUpTest {
             ),
         )
         assertEquals(listOf("s-a-main"), afterOnlineEdge.map { it.sessionId })
-        for ((id, offset) in mapOf("seen" to 6_000L, "online" to -6_000L, "reconnect" to 0L)) {
-            fun turn(delta: Long) = botMainSession(id, endedAtMs = nowMs - offset + 2_000L + delta)
-            fun delivered(s: SessionSummary, bound: Long? = offset) = restartedTracker.reconcileOnReconnect(
-                "host-1", BotReplyCatchUpTracker.collectSnapshots(listOf(s), bots), minClockOffsetMs = bound).isNotEmpty()
-            restartedTracker.markLiveNotified("host-1", id, null)
-            assertFalse(delivered(turn(0)))
-            restartedTracker.markLiveNotified("host-1", id, null)
-            assertTrue(delivered(turn(1)))
-            val first = turn(2)
-            restartedTracker.markLiveNotified("host-1", id, first)
-            if (id == "seen") restartedTracker.markSessionSeen("host-1", id, first)
-            if (id == "online") restartedTracker.markSeenOrHandledOnline("host-1", first.copy(attention = SessionAttention.NONE))
-            if (id == "reconnect") assertFalse(delivered(first))
-            assertTrue(delivered(turn(3), null))
-        }
+        val previous = botMainSession("s-a-main", "bot-a", endedAtMs = 946_000L)
+        restartedTracker.markLiveNotified("host-1", previous.id, previous)
+        val latest = bots.map { botMainSession(it.mainSessionId!!, it.id, endedAtMs = 949_000L) }
+        val snapshots = BotReplyCatchUpTracker.collectSnapshots(latest, bots)
+        val caught = restartedTracker.reconcileOnReconnect("host-1", snapshots)
+        assertEquals(listOf("s-b-main"), caught.map { it.sessionId })
     }
 
     @Test

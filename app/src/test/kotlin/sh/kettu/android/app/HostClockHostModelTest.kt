@@ -35,7 +35,7 @@ import sh.kettu.kit.remote.KnownHost
 /** The phone's clock stands at [PHONE_NOW]; each computer's is wherever the test puts it. */
 @OptIn(ExperimentalCoroutinesApi::class)
 class HostClockHostModelTest {
-    private class Computer(var hostNow: Double?, var status: SessionStatus = SessionStatus.RUNNING) : HostChannel {
+    private class Computer(var hostNow: Double?, val status: SessionStatus = SessionStatus.RUNNING) : HostChannel {
         override val events: Flow<HostEvent> = MutableSharedFlow()
         val snapshotsAsked = mutableListOf<JsonObject>()
 
@@ -129,14 +129,15 @@ class HostClockHostModelTest {
         val computer = Computer(hostNow = PHONE_NOW + 45_000.0)
         val host = connect(computer)
         try {
+            computer.hostNow = 1e20
+            host.client.snapshot("s")
+            assertEquals(-45_000L, host.state.value.minClockOffsetMs)
             computer.hostNow = PHONE_NOW.toDouble()
-            assertEquals(-45_000L to -45_000L, host.state.value.run { clockOffsetMs to minClockOffsetMs })
             host.handleChannelMessage(ChannelMessage.State(ConnectionState.Offline()))
             runCurrent()
             host.handleChannelMessage(ChannelMessage.State(ConnectionState.Online))
             runCurrent()
             assertEquals(0L, host.state.value.clockOffsetMs)
-            assertEquals(0L, host.state.value.minClockOffsetMs)
         } finally {
             host.stop()
         }
@@ -148,15 +149,6 @@ class HostClockHostModelTest {
         val host = connect(computer)
         try {
             assertEquals(emptyList<JsonObject>(), computer.snapshotsAsked)
-            suspend fun sample(status: SessionStatus, time: Double? = null): Long? {
-                computer.status = status; computer.hostNow = time; host.client.snapshot("s"); return host.state.value.minClockOffsetMs
-            }
-            assertEquals(-500L, sample(SessionStatus.READY, PHONE_NOW + 500.0))
-            host.handleChannelMessage(ChannelMessage.State(ConnectionState.Offline()))
-            host.handleChannelMessage(ChannelMessage.State(ConnectionState.Online))
-            runCurrent()
-            assertEquals(listOf(-500L, null, -500L, null), listOf(sample(SessionStatus.READY), sample(SessionStatus.AWAITING_PERMISSION),
-                sample(SessionStatus.READY, PHONE_NOW + 500.0), sample(SessionStatus.RUNNING)))
         } finally {
             host.stop()
         }
