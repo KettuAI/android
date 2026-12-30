@@ -799,12 +799,18 @@ fun SessionScreen(
 
     // 分组后的对话时间线与本地兜底大纲（按用户轮次增量复用，避免流式期间全表重建）
     val timelineGrouper = remember(sessionRef) { IncrementalTimelineGrouper() }
-    val timelineGroupResult = remember(sessionState.entries, sessionState.suggestions, sessionState.turnRunState) {
+    val timelineGroupResult = remember(
+        sessionState.entries,
+        sessionState.suggestions,
+        sessionState.turnRunState,
+        hostState.tasks,
+    ) {
         Traces.section(Traces.BUILD_ROWS) {
             timelineGrouper.group(
                 entries = sessionState.entries,
                 suggestions = sessionState.suggestions,
                 lastTurnRunState = sessionState.turnRunState,
+                tasks = hostState.tasks,
             )
         }
     }
