@@ -55,7 +55,6 @@ internal data class BotReplySnapshot(
     val botNotifyDone: Boolean = true,
     val isShowingOnPhone: Boolean = false,
     val muted: Boolean = false,
-    val description: String? = null,
 )
 
 /** Unseen Bot reply selected for a one-time catch-up notification after reconnect. */
@@ -64,7 +63,6 @@ internal data class CaughtUpBotReply(
     val sessionId: String,
     val botId: String?,
     val title: String,
-    val fallbackBody: String,
     val agentId: String,
     val endedAtMs: Long,
     val replyKey: String,
@@ -190,7 +188,6 @@ internal class BotReplyCatchUpTracker(
                         botNotifyDone = matchedBot?.notify?.done != false,
                         isShowingOnPhone = showingOnPhone,
                         muted = s.id in mutedSessionIds,
-                        description = s.description,
                     ),
                 )
             }
@@ -410,7 +407,6 @@ internal class BotReplyCatchUpTracker(
                         sessionId = snap.sessionId,
                         botId = snap.botId,
                         title = formatReplyTitle(snap),
-                        fallbackBody = snap.description?.trim().orEmpty(),
                         agentId = snap.agentId,
                         endedAtMs = reply.endedAtMs,
                         replyKey = reply.replyKey,

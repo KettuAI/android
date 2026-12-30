@@ -42,6 +42,7 @@ class HostClockHostModelTest {
         override fun hasFeature(feature: String): Boolean = false
 
         override suspend fun request(method: String, params: JsonObject): JsonElement? = when (method) {
+            "sessions.outputs" -> buildJsonObject { put("reply", "B") }
             "sessions.list" -> KettuJson.encodeToJsonElement(
                 listOf(
                     SessionSummary(
@@ -91,6 +92,23 @@ class HostClockHostModelTest {
         nowMs = { PHONE_NOW },
     ).also { runCurrent() }
 
+    @Test fun `replay refreshes on reconnect and rejects the offline cached reply`() = runTest {
+        val host = connect(Computer(null))
+        val cache = host.sessionOutputsCache
+        suspend fun replay() = cache.freshReplyOrFetch("s", 2000.0) { host.fetchSessionOutputsIfNeeded("s", 2000.0) }
+        try {
+            fun seed() = cache.put("s", sh.kettu.kit.model.SessionOutputs(reply = "A"), 2000.0)
+            seed()
+            host.handleChannelMessage(ChannelMessage.State(ConnectionState.Offline()))
+            host.handleChannelMessage(ChannelMessage.State(ConnectionState.Online))
+            assertEquals("B", replay())
+            host.handleChannelMessage(ChannelMessage.State(ConnectionState.Offline()))
+            seed()
+            cache.invalidateStamps()
+            assertEquals("A", host.fetchSessionOutputsIfNeeded("s", 2000.0)?.reply)
+            assertEquals(null, replay())
+        } finally { host.stop() }
+    }
     @Test
     fun `the lists count a running turn by the computer's clock before any session is opened`() = runTest {
         val computer = Computer(hostNow = PHONE_NOW + 45_000.0)

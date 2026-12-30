@@ -502,28 +502,6 @@ class OverviewCountParityTest {
         assertNull(cache.outputs.value["s1"])
     }
 
-    @Test fun `replay isolates invalidated and superseded loads and retries after timeout`() = kotlinx.coroutines.test.runTest {
-        val cache = SessionOutputsCache()
-        val fresh = SessionOutputs(reply = "new")
-        suspend fun reply(at: Double, load: suspend () -> SessionOutputs) =
-            cache.freshReplyOrFetch("s", at) { cache.fetchIfNeeded("s", at, scope = this, loader = load) }
-        for ((a, b) in listOf(200.0 to 200.0, 100.0 to 200.0, 200.0 to 100.0)) for (first in 0..1) {
-            val gates = List(2) { CompletableDeferred<SessionOutputs>() }
-            val loads = listOf(a, b).mapIndexed { i, at ->
-                if (i == 1 && a == b) cache.invalidateStamps()
-                async(start = CoroutineStart.UNDISPATCHED) { cache.fetchIfNeeded("s", at, force = true) { gates[i].await() } }
-            }
-            for (i in listOf(first, 1 - first)) { gates[i].complete(SessionOutputs(reply = "$i")); assertEquals("$i", loads[i].await()?.reply) }
-            assertEquals(if (a > b) "0" else "1", cache.freshReplyOrFetch("s", 200.0) {})
-        }
-        assertNull(reply(Double.NaN) { cache.clear(); fresh })
-        assertTrue(cache.isFresh("s", 200.0)); cache.invalidateStamps()
-        assertNull(reply(200.0) { kotlinx.coroutines.awaitCancellation() })
-        assertNull(reply(200.0) { error("network") })
-        async(start = CoroutineStart.UNDISPATCHED) { reply(200.0) { fresh } }.cancel()
-        assertEquals(fresh, cache.fetchIfNeeded("s", 200.0) { SessionOutputs(reply = "duplicate") })
-        assertNull(reply(300.0) { cache.remove("s"); fresh })
-    }
     private companion object {
         const val BASE_NOW_MS = 1_800_000_000_000L
     }

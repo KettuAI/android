@@ -500,7 +500,6 @@ class BotBackgroundAndCatchUpTest {
             sessionId = "s-a-rc",
             botId = "bot-a",
             title = "Release Pilot · v0.0.43",
-            fallbackBody = "",
             agentId = "claude-code",
             endedAtMs = 10_000L,
             replyKey = "turn:10000:end_turn",
@@ -510,7 +509,6 @@ class BotBackgroundAndCatchUpTest {
             sessionId = "s-b-main",
             botId = "bot-b",
             title = "CI On-Call",
-            fallbackBody = "",
             agentId = "codex",
             endedAtMs = 20_000L,
             replyKey = "turn:20000:end_turn",
@@ -527,8 +525,6 @@ class BotBackgroundAndCatchUpTest {
             ) as BotReplyNotificationPlan.Single
             assertEquals("Release Pilot · v0.0.43", single.item.title)
             assertEquals("Build passed", single.item.body)
-            val missing = BotReplyCatchUpTracker.buildNotificationPlan("h", "Mac", listOf(r1.copy(fallbackBody = "old")), showsDetails = true)
-            assertEquals("New reply", (missing as BotReplyNotificationPlan.Single).item.body)
             assertEquals("Studio Mac", single.item.redactedTitle)
             assertEquals("Activity on your computer", single.item.redactedBody)
 
