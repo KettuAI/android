@@ -46,11 +46,7 @@ internal class SessionOutputsCache(
         isFreshLocked(sessionId, sessionUpdatedAt, maxAgeMs)
     }
 
-    suspend fun freshReplyOrFetch(id: String, stamp: Double, fetchIfOnline: suspend () -> Unit): String? {
-        if (!stamp.isFinite()) return null
-        fetchIfOnline()
-        return synchronized(lock) { entries[id]?.takeIf { it.sessionUpdatedAt == stamp }?.outputs?.reply }
-    }
+    fun freshOutputs(id: String, stamp: Double) = synchronized(lock) { entries[id]?.takeIf { it.sessionUpdatedAt == stamp }?.outputs }
 
     /** Records one fetched [SessionOutputs] snapshot, emitting only when the cached map value changes. */
     fun put(

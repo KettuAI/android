@@ -858,10 +858,8 @@ class AppModel(val context: Context) {
             val fetchedBodies = HashMap<String, String>()
             if (showsDetails) {
                 for (reply in caughtUp.take(5)) {
-                    val text = host.state.value.session(reply.sessionId)?.let { s ->
-                        kotlinx.coroutines.withTimeoutOrNull(2_000L) {
-                            host.sessionOutputsCache.freshReplyOrFetch(s.id, s.updatedAt) { host.fetchSessionOutputsIfNeeded(s.id, s.updatedAt) }
-                        }
+                    val text = kotlinx.coroutines.withTimeoutOrNull(2_000L) {
+                        host.notificationOutputs(reply.sessionId)?.reply
                     }
                     if (!text.isNullOrBlank()) {
                         fetchedBodies[reply.sessionId] = text
@@ -3465,9 +3463,8 @@ class AppModel(val context: Context) {
                 val expectedPlanSig = LiveUpdateReducer.planSignature(state.leadPlan)
                 scope.launch {
                     try {
-                        val outputs = runCatching { host.client.sessionOutputs(sessionId) }.getOrNull()
+                        val outputs = host.notificationOutputs(sessionId, force = true)
                         if (outputs != null && hostModels[hostId] === host) {
-                            host.recordSessionOutputs(sessionId, outputs)
                             val prev = liveDigestsByKey[leadKey] ?: LiveSessionDigest()
                             liveDigestsByKey[leadKey] = prev.copy(
                                 planItems = outputs.plan.orEmpty(),
@@ -3489,9 +3486,8 @@ class AppModel(val context: Context) {
                 liveOutputsFetchedTerminalByKey[leadKey] = terminalKey
                 scope.launch {
                     try {
-                        val outputs = runCatching { host.client.sessionOutputs(sessionId) }.getOrNull()
+                        val outputs = host.notificationOutputs(sessionId, force = true)
                         if (outputs != null && hostModels[hostId] === host) {
-                            host.recordSessionOutputs(sessionId, outputs)
                             val summary = LiveUpdateMarkdown.summarize(outputs.reply, 200).takeIf { it.isNotBlank() }
                             val prev = liveDigestsByKey[leadKey] ?: LiveSessionDigest()
                             liveDigestsByKey[leadKey] = prev.copy(
