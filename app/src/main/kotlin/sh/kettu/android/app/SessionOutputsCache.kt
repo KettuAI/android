@@ -32,7 +32,7 @@ internal class SessionOutputsCache(
 
     private val lock = Any()
     private val entries = LinkedHashMap<String, Entry>()
-    private class Load(val stamp: Double, val deferred: CompletableDeferred<SessionOutputs?> = CompletableDeferred()) {
+    private class Load(val stamp: Double, val deferred: CompletableDeferred<SessionOutputs?>) {
         fun complete(value: SessionOutputs?) = deferred.complete(value)
         val isCompleted get() = deferred.isCompleted
     }
@@ -40,6 +40,8 @@ internal class SessionOutputsCache(
     private val _outputs = MutableStateFlow<Map<String, SessionOutputs>>(emptyMap())
     val outputs: StateFlow<Map<String, SessionOutputs>> = _outputs.asStateFlow()
 
+    fun freshOutputs(id: String, stamp: Double) =
+        synchronized(lock) { entries[id]?.takeIf { it.sessionUpdatedAt == stamp }?.outputs }
     /** Returns true when [sessionId] has a cached entry matching [sessionUpdatedAt] (and within [maxAgeMs] if given). */
     fun isFresh(
         sessionId: String,
@@ -86,10 +88,13 @@ internal class SessionOutputsCache(
             if (!force && isFreshLocked(sessionId, sessionUpdatedAt, maxAgeMs)) {
                 return _outputs.value[sessionId]
             }
-            inFlight[sessionId]?.takeIf { !force && it.stamp >= sessionUpdatedAt }?.deferred
-                ?: Load(sessionUpdatedAt).also { owned = it }.also { created ->
-                    if (inFlight[sessionId]?.stamp?.let { it <= sessionUpdatedAt } != false) inFlight[sessionId] = created
-                }.deferred
+            val pending = inFlight[sessionId]
+            if (!force && pending != null && pending.stamp >= sessionUpdatedAt) return@synchronized pending.deferred
+            CompletableDeferred<SessionOutputs?>().also {
+                val created = Load(sessionUpdatedAt, it)
+                if (pending == null || pending.stamp <= sessionUpdatedAt) inFlight[sessionId] = created
+                owned = created
+            }
         }
         val created = owned
         if (created != null) {
@@ -224,7 +229,7 @@ internal class SessionOutputsCache(
         sessionUpdatedAt: Double,
     ): Map<String, SessionOutputs>? {
         val existing = entries[sessionId]
-        if (!sessionUpdatedAt.isFinite() || existing?.sessionUpdatedAt?.let { it > sessionUpdatedAt } == true) return null
+        if (!sessionUpdatedAt.isFinite() || (existing?.sessionUpdatedAt ?: Double.NaN) > sessionUpdatedAt) return null
         entries.remove(sessionId)
         entries[sessionId] = Entry(
             outputs = outputs,

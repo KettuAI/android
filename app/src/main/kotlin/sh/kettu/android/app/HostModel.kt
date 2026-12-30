@@ -1155,9 +1155,9 @@ class HostModel(
 
     internal suspend fun notificationOutputs(id: String): SessionOutputs? {
         val stamp = _state.value.session(id)?.updatedAt?.takeIf { isOnline && it.isFinite() && it > 0 } ?: return null
-        return fetchSessionOutputsIfNeeded(id, stamp)?.takeIf {
-            isOnline && _state.value.session(id)?.updatedAt == stamp
-        }
+        fetchSessionOutputsIfNeeded(id, stamp) ?: return null
+        val fresh = sessionOutputsCache.freshOutputs(id, stamp)
+        return fresh?.takeIf { isOnline && _state.value.session(id)?.updatedAt == stamp }
     }
     /** Records externally fetched [SessionOutputs] into this host's shared reactive cache. */
     internal fun recordSessionOutputs(
