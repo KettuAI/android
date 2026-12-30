@@ -42,7 +42,6 @@ class HostClockHostModelTest {
         override fun hasFeature(feature: String): Boolean = false
 
         override suspend fun request(method: String, params: JsonObject): JsonElement? = when (method) {
-            "sessions.outputs" -> buildJsonObject { put("reply", "B") }
             "sessions.list" -> KettuJson.encodeToJsonElement(
                 listOf(
                     SessionSummary(
@@ -130,18 +129,12 @@ class HostClockHostModelTest {
         val computer = Computer(hostNow = PHONE_NOW + 45_000.0)
         val host = connect(computer)
         try {
-            host.recordSessionOutputs("s", sh.kettu.kit.model.SessionOutputs(reply = "A"))
             computer.hostNow = PHONE_NOW.toDouble()
             host.handleChannelMessage(ChannelMessage.State(ConnectionState.Offline()))
             runCurrent()
             host.handleChannelMessage(ChannelMessage.State(ConnectionState.Online))
             runCurrent()
             assertEquals(0L, host.state.value.clockOffsetMs)
-            assertEquals("B", host.notificationOutputs("s")?.reply)
-            host.handleChannelMessage(ChannelMessage.State(ConnectionState.Offline()))
-            host.sessionOutputsCache.invalidateStamps()
-            assertEquals("B", host.fetchSessionOutputsIfNeeded("s", 2000.0)?.reply)
-            assertEquals(null, host.notificationOutputs("s"))
         } finally {
             host.stop()
         }

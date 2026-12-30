@@ -1153,13 +1153,12 @@ class HostModel(
         }
     }
 
-    internal suspend fun notificationOutputs(id: String, force: Boolean = false): SessionOutputs? {
-        val stamp = _state.value.session(id)?.updatedAt?.takeIf { it.isFinite() } ?: return null
-        if (force && !isOnline) return null
-        fetchSessionOutputsIfNeeded(id, stamp, force)
-        return sessionOutputsCache.freshOutputs(id, stamp).takeIf { _state.value.session(id)?.updatedAt == stamp }
+    internal suspend fun notificationOutputs(id: String): SessionOutputs? {
+        val stamp = _state.value.session(id)?.updatedAt?.takeIf { isOnline && it.isFinite() && it > 0 } ?: return null
+        return fetchSessionOutputsIfNeeded(id, stamp)?.takeIf {
+            isOnline && _state.value.session(id)?.updatedAt == stamp
+        }
     }
-
     /** Records externally fetched [SessionOutputs] into this host's shared reactive cache. */
     internal fun recordSessionOutputs(
         sessionId: String,
@@ -1640,6 +1639,7 @@ class HostModel(
     internal fun handleChannelMessage(msg: ChannelMessage) {
         when (msg) {
             is ChannelMessage.Resumed -> {
+                sessionOutputsCache.invalidateStamps()
                 resuming = true
             }
             is ChannelMessage.State -> {
