@@ -266,8 +266,7 @@ class ProvidersSshThemesTest {
             ),
         )
 
-        val previous = SessionProviderView(magpie.id, "m1", ProviderProtocol.RESPONSES)
-        assertNull(AgentProviderRouting.decideUndo(true, previous))
+        assertNull(AgentProviderRouting.decideUndo(true, SessionProviderView(magpie.id, "m1")))
         assertEquals(ProviderUndoDecision(null), AgentProviderRouting.decideUndo(false, null))
         val codexEffort = AgentProviderRouting.resolveEffortOption(
             agentId = "codex",

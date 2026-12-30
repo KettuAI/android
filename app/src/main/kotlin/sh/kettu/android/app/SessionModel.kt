@@ -3082,6 +3082,7 @@ class SessionModel(
             cancelAgentSwitch()
             return
         }
+        if (_state.value.hasOptimisticProvider) return
         val providerRecord = prev?.let { host.providerById(it.providerId) }
         if (prev != null && providerRecord == null) {
             host.reportActionError(KettuStrings.tf("%@ is unavailable", prev.model))
