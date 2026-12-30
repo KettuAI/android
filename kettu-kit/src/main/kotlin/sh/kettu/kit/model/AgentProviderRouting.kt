@@ -63,6 +63,11 @@ sealed class ProviderSelectionDecision {
     data class StageHandoff(val reason: ProviderHandoffReason) : ProviderSelectionDecision()
 }
 
+sealed class ProviderUndoDecision {
+    data object CancelHandoff : ProviderUndoDecision()
+    data class RevertSameProtocol(val provider: SessionProviderView?) : ProviderUndoDecision()
+}
+
 /**
  * Pure routing, switch classification, and dynamic effort helpers aligned with desktop
  * `src/shared/agent-providers.ts` and `src/shared/provider-switch-policy.ts`.
@@ -283,6 +288,9 @@ object AgentProviderRouting {
             is ProviderSwitchMode.Handoff -> ProviderSelectionDecision.StageHandoff(mode.reason)
         }
     }
+
+    fun decideUndo(isHandoff: Boolean, previousProvider: SessionProviderView?): ProviderUndoDecision =
+        if (isHandoff) ProviderUndoDecision.CancelHandoff else ProviderUndoDecision.RevertSameProtocol(previousProvider)
 
     /** Four-layer authoritative precedence for the effective session provider shown in UI. */
     fun resolveEffectiveProvider(

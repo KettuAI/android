@@ -781,4 +781,21 @@ class SessionEditUnsentSwitchProviderTest {
             coldDrafts.flushNow()
         }
     }
+
+    @Test fun `undoProviderSwitch reverts same-protocol switches in place and cancels handoffs`(@TempDir tempDir: File) = runBlocking {
+        for ((agentId, proto) in listOf("claude-code" to ProviderProtocol.ANTHROPIC, "codex" to ProviderProtocol.RESPONSES)) {
+            var live: SessionProviderView? = null
+            val ch = baseChannel("s-$agentId", agentId, withUserTurn = true).respondOk("sessions.setConfigOption").handle("sessions.open") { sessionSnapshotJson("s-$agentId", agentId, live, true) }.handle("sessions.snapshot") { sessionSnapshotJson("s-$agentId", agentId, live, true) }.handle("sessions.setProvider") { p -> live = p["provider"]?.takeUnless { it is JsonNull }?.jsonObject?.let { SessionProviderView(it.str("providerId")!!, it.str("model")!!, proto) }; KettuJson.parseToJsonElement("""{"applied":"in_place"}""") }
+            val host = sampleHost(ch, DraftStore(tempDir, 0L))
+            try {
+                host.refreshProviders(); val s = host.sessionModel("s-$agentId").also { it.open() }; val pick = ModelPickerProviderSelection(openRouterProvider(), proto, "anthropic/claude-sonnet-4-6", "Sonnet")
+                s.selectProvider(pick); s.undoProviderSwitch()
+                assertEquals(listOf(JsonNull, "true", null, null, null, null), ch.recorded.filter { it.method == "sessions.setProvider" }[1].params.let { listOf(it["provider"], it["sameProtocol"]?.toString(), s.state.value.baseProvider, s.state.value.providerSwitchNotice, s.state.value.pendingSwitchAgentId, host.state.value.actionError) })
+                val deepSeekView = SessionProviderView(deepSeekProvider().id, "deepseek-chat", proto)
+                live = deepSeekView; s.open(); s.selectProvider(pick); s.undoProviderSwitch(); assertEquals(deepSeekView to null, s.state.value.baseProvider to s.state.value.providerSwitchNotice)
+                ch.clearRecorded(); s.selectProvider(ModelPickerProviderSelection(null, null, "claude-sonnet-4-6", "Sonnet")); assertEquals(SessionProviderNotice.Mode.HANDOFF, s.state.value.providerSwitchNotice?.mode); s.undoProviderSwitch()
+                assertTrue(ch.recorded.none { it.method == "sessions.setProvider" } && s.state.value.baseProvider == deepSeekView && s.state.value.pendingSwitchAgentId == null)
+            } finally { host.stop() }
+        }
+    }
 }

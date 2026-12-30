@@ -50,6 +50,8 @@ import sh.kettu.kit.model.BotDeliveryAction
 import sh.kettu.kit.model.HostModelProvider
 import sh.kettu.kit.model.ProviderProtocol
 import sh.kettu.kit.model.ProviderSelectionDecision
+import sh.kettu.kit.model.ProviderSwitchMode
+import sh.kettu.kit.model.ProviderUndoDecision
 import sh.kettu.kit.model.SessionProviderArg
 import sh.kettu.kit.model.SessionProviderTarget
 import sh.kettu.kit.model.SessionProviderView
@@ -2794,7 +2796,8 @@ class SessionModel(
     private var providerSwitchToken: Long = 0L
 
     /** Applies a picked custom provider or official model in this session, following desktop policy. */
-    fun selectProvider(selection: ModelPickerProviderSelection) {
+    fun selectProvider(selection: ModelPickerProviderSelection) = applyProviderSelection(selection)
+    private fun applyProviderSelection(selection: ModelPickerProviderSelection, revertingSameProtocol: Boolean = false) {
         val cur = _state.value
         val currentAgentId = cur.sessionView?.agentId ?: cur.summary?.agentId ?: return
         val nextView = selection.provider?.let { prov ->
@@ -2837,7 +2840,7 @@ class SessionModel(
 
         val currentBase = cur.baseProvider
         val officialDisabled = host.isOfficialDisabled(currentAgentId)
-        if (nextView == null && officialDisabled && !(currentBase == null && cur.hasTurns)) {
+        if (!revertingSameProtocol && nextView == null && officialDisabled && !(currentBase == null && cur.hasTurns)) {
             return
         }
         val currentBaseRecord = currentBase?.let { host.providerById(it.providerId) }
@@ -2863,7 +2866,7 @@ class SessionModel(
         } else {
             SessionProviderTarget.Official
         }
-        val mode = AgentProviderRouting.classifySwitch(
+        val mode = if (revertingSameProtocol) ProviderSwitchMode.SameProtocol else AgentProviderRouting.classifySwitch(
             agentId = currentAgentId,
             hasTurns = cur.hasTurns,
             current = currentTarget,
@@ -2941,7 +2944,7 @@ class SessionModel(
                     ProviderSelectionDecision.ApplySameProtocol -> true
                     else -> false
                 }
-                val notice = if (decision == ProviderSelectionDecision.ApplySameProtocol && cur.hasTurns) {
+                val notice = if (!revertingSameProtocol && decision == ProviderSelectionDecision.ApplySameProtocol && cur.hasTurns) {
                     SessionProviderNotice(
                         target = nextTarget,
                         targetOrigin = host.state.value.switchOrigin(currentAgentId, nextView, selection.modelId),
@@ -2957,7 +2960,7 @@ class SessionModel(
                 sendOptionsChanged()
                 providerSwitchToken += 1L
                 val token = providerSwitchToken
-                val optimisticModelValue = if (nextView == null && modelOptionId != null) {
+                val optimisticModelValue = if (nextView == null && modelOptionId != null && selection.modelId.isNotBlank()) {
                     ConfigValue.Text(selection.modelId)
                 } else {
                     null
@@ -3072,12 +3075,13 @@ class SessionModel(
             cancelAgentSwitch()
             return
         }
-        if (notice.mode == SessionProviderNotice.Mode.HANDOFF) {
+        val decision = AgentProviderRouting.decideUndo(notice.mode == SessionProviderNotice.Mode.HANDOFF, notice.previousProvider)
+        if (decision !is ProviderUndoDecision.RevertSameProtocol) {
             cancelAgentSwitch()
             return
         }
         _state.update { it.copy(providerSwitchNotice = null) }
-        val prev = notice.previousProvider
+        val prev = decision.provider
         val providerRecord = prev?.let { host.providerById(it.providerId) }
         if (prev != null && providerRecord == null) {
             return
@@ -3096,13 +3100,14 @@ class SessionModel(
                 ?.name
                 ?: prevModelId
         }
-        selectProvider(
+        applyProviderSelection(
             ModelPickerProviderSelection(
                 provider = providerRecord,
                 protocol = prev?.protocol,
                 modelId = prevModelId,
                 modelName = prevModelName,
             ),
+            revertingSameProtocol = true,
         )
     }
 

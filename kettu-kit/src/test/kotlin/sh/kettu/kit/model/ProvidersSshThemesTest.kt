@@ -265,6 +265,9 @@ class ProvidersSshThemesTest {
                 mode = ProviderSwitchMode.Handoff(ProviderHandoffReason.OFFICIAL_BOUNDARY),
             ),
         )
+        assertEquals(ProviderUndoDecision.CancelHandoff, AgentProviderRouting.decideUndo(true, null))
+        assertEquals(ProviderUndoDecision.RevertSameProtocol(null), AgentProviderRouting.decideUndo(false, null))
+        assertEquals(ProviderUndoDecision.RevertSameProtocol(SessionProviderView("prov_magpie", "gpt-6.3-astra", ProviderProtocol.RESPONSES)), AgentProviderRouting.decideUndo(false, SessionProviderView("prov_magpie", "gpt-6.3-astra", ProviderProtocol.RESPONSES)))
 
         val codexEffort = AgentProviderRouting.resolveEffortOption(
             agentId = "codex",
