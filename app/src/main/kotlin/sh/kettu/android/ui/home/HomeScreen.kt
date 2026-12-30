@@ -663,16 +663,18 @@ fun HomeScreen(
         }
     }
     val onPinProject: (HomeProject, PinPlace?) -> Unit = { item, place ->
-        PinActionRunner.pinProject(
-            app = app,
-            host = item.host,
-            projectPath = item.project?.path,
-            place = place,
-            showComputerPlace = showComputerPlace,
-            scope = scope,
-            listState = listState,
-            targetItemKey = homeProjectItemKey(item, isTreeStyle),
-        )
+        if (item.canPinOrSortOnHost) {
+            PinActionRunner.pinProject(
+                app = app,
+                host = item.host,
+                projectPath = item.project?.path,
+                place = place,
+                showComputerPlace = showComputerPlace,
+                scope = scope,
+                listState = listState,
+                targetItemKey = homeProjectItemKey(item, isTreeStyle),
+            )
+        }
     }
     val onPinSession: (HostModel, SessionSummary, PinPlace?) -> Unit = { host, s, place ->
         PinActionRunner.pinSession(
@@ -789,22 +791,30 @@ fun HomeScreen(
     }
     val onChangeProjectSessionSort: (HomeProject, SessionSort) -> Unit = remember(scope) {
         { item: HomeProject, sort: SessionSort ->
-            scope.launch {
-                ProjectRpcActions.setProjectSessionSort(item.host, item.project?.path, sort)
-                    .onFailure { item.host.reportActionError(it.message) }
+            if (item.canPinOrSortOnHost) {
+                scope.launch {
+                    ProjectRpcActions.setProjectSessionSort(item.host, item.project?.path, sort)
+                        .onFailure { item.host.reportActionError(it.message) }
+                }
             }
         }
     }
     val onEditProjectItem: (HomeProject) -> Unit = { item ->
-        item.project?.let { editingProject = item.host to it }
+        if (item.canManageRegisteredProject) {
+            item.project?.let { editingProject = item.host to it }
+        }
     }
     val onWorktreeSettingsItem: (HomeProject) -> Unit = remember(onNavigate) {
         { item: HomeProject ->
-            item.project?.let { onNavigate(AppRoute.ProjectWorktreeSettings(item.host.id, it.path)) }
+            if (item.canManageRegisteredProject) {
+                item.project?.let { onNavigate(AppRoute.ProjectWorktreeSettings(item.host.id, it.path)) }
+            }
         }
     }
     val onImportSessionsItem: (HomeProject) -> Unit = { item ->
-        item.project?.let { importingProject = item.host to it }
+        if (item.canManageRegisteredProject) {
+            item.project?.let { importingProject = item.host to it }
+        }
     }
     val onShowArchivedItem: (HomeProject) -> Unit = remember(onNavigate) {
         { item: HomeProject ->
@@ -821,10 +831,14 @@ fun HomeScreen(
         onOpenProjectPanel(item, SessionPanelKind.Terminal)
     }
     val onArchiveProjectItem: (HomeProject) -> Unit = { item ->
-        item.project?.let { archivingProject = item.host to it }
+        if (item.canManageRegisteredProject) {
+            item.project?.let { archivingProject = item.host to it }
+        }
     }
     val onRemoveProjectItem: (HomeProject) -> Unit = { item ->
-        item.project?.let { removingProject = item.host to it }
+        if (item.canManageRegisteredProject) {
+            item.project?.let { removingProject = item.host to it }
+        }
     }
 
     fun commitProjectReorder(
@@ -852,13 +866,23 @@ fun HomeScreen(
                 }
             }
         } else {
+            val registeredKeys = targetHost.state.value.projects
+                .mapTo(HashSet()) { normalizeProjectPathKey(it.path) }
             val movedPath = initialIds.getOrNull(fromIdx)
                 ?.removePrefix(prefix)
-                ?.takeIf { it.isNotEmpty() && it != "__none__" }
+                ?.takeIf {
+                    it.isNotEmpty() &&
+                        it != "__none__" &&
+                        normalizeProjectPathKey(it) in registeredKeys
+                }
                 ?: return
-            val beforePath = finalIds.getOrNull(toIdx + 1)
-                ?.removePrefix(prefix)
-                ?.takeIf { it.isNotEmpty() && it != "__none__" }
+            val beforePath = finalIds.drop(toIdx + 1)
+                .map { it.removePrefix(prefix) }
+                .firstOrNull {
+                    it.isNotEmpty() &&
+                        it != "__none__" &&
+                        normalizeProjectPathKey(it) in registeredKeys
+                }
             targetHost.moveProject(movedPath, before = beforePath)
         }
     }

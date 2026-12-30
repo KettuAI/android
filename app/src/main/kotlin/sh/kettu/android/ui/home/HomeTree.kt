@@ -6,6 +6,7 @@ import sh.kettu.android.app.HostUiState
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.ui.common.LazyListKeyUtils
 import sh.kettu.kit.model.BotStatus
+import sh.kettu.kit.model.BotView
 import sh.kettu.kit.model.LastTurn
 import sh.kettu.kit.model.Project
 import sh.kettu.kit.model.ProjectIcon
@@ -469,6 +470,16 @@ private fun computeHostHomeTree(host: HostModel, state: HostUiState): List<HomeN
     for (s in state.sessions) allSessionsById[s.id] = s
 
     val registeredProjectPaths = registeredProjectPathKeys(state.projects)
+    val botIds = state.bots.mapTo(HashSet(state.bots.size)) { it.id }
+    val visibleLiveTasks = liveTasks.filterNot { task ->
+        isBotWorkflowTask(
+            task = task,
+            allSessionsById = allSessionsById,
+            registeredProjectPaths = registeredProjectPaths,
+            bots = state.bots,
+            botIds = botIds,
+        )
+    }
     val scratchSessionPaths = HashSet<String>()
     for (s in allSessionsById.values) {
         if (!s.scratch) continue
@@ -477,7 +488,7 @@ private fun computeHostHomeTree(host: HostModel, state: HostUiState): List<HomeN
     }
 
     val startedFrom = mutableMapOf<String, String>()
-    for (task in liveTasks.sortedByDescending { it.createdAt }) {
+    for (task in visibleLiveTasks.sortedByDescending { it.createdAt }) {
         val originId = task.from?.sessionId ?: continue
         if (originId in startedFrom) continue
         val originSession = byId[originId] ?: continue
@@ -506,7 +517,7 @@ private fun computeHostHomeTree(host: HostModel, state: HostUiState): List<HomeN
         )
     }
 
-    for (task in liveTasks) {
+    for (task in visibleLiveTasks) {
         val seen = mutableSetOf<String>()
         val childRows = mutableListOf<HomeChild>()
         val originId = taskOrigins[task.id]
@@ -604,6 +615,14 @@ private fun isGeneratedScratchFolderName(segment: String): Boolean {
     return true
 }
 
+private fun isKettuDataFolderName(segment: String): Boolean {
+    val lower = segment.lowercase(Locale.ROOT)
+    return lower == "kettu" ||
+        lower == ".kettu" ||
+        lower.startsWith("kettu-") ||
+        lower.startsWith("kettu ")
+}
+
 /**
  * Whether [path] matches Kettu's scratch workspace layout (`scratch-YYYY-MM-DD-xxxxxx` or a child
  * folder inside `<Kettu userData>/scratch/...`). Used only as a fallback when no originating or
@@ -617,12 +636,79 @@ internal fun isScratchDirectoryPath(path: String): Boolean {
     if (segments.any(::isGeneratedScratchFolderName)) return true
     for (i in segments.indices) {
         if (!segments[i].equals("scratch", ignoreCase = true) || i == 0 || i + 1 >= segments.size) continue
-        val parent = segments[i - 1].lowercase(Locale.ROOT)
-        if (parent == "kettu" || parent == ".kettu" || parent.startsWith("kettu-") || parent.startsWith("kettu ")) {
+        if (isKettuDataFolderName(segments[i - 1])) {
             return true
         }
     }
     return false
+}
+
+/**
+ * Whether [path] points to (or inside) a Bot's own workspace directory
+ * (`<Kettu userData>/bots/<botId>/workspace/...`, or `.../bots/<knownBotId>/workspace/...` for a
+ * Bot reported by the host under a custom data directory).
+ */
+internal fun isBotWorkspaceDirectoryPath(
+    path: String,
+    botIds: Set<String> = emptySet(),
+): Boolean {
+    val normalized = normalizeProjectPathKey(path)
+    if (normalized.isEmpty()) return false
+    val segments = normalized.split('/', '\\').filter { it.isNotEmpty() }
+    if (segments.size < 3) return false
+    val normalizedBotIds = if (botIds.isEmpty()) {
+        emptySet()
+    } else {
+        botIds.mapTo(HashSet(botIds.size)) { it.lowercase(Locale.ROOT) }
+    }
+    for (i in segments.indices) {
+        if (!segments[i].equals("bots", ignoreCase = true) || i + 2 >= segments.size) continue
+        val botId = segments[i + 1]
+        val workspace = segments[i + 2]
+        if (botId.isBlank() || !workspace.equals("workspace", ignoreCase = true)) continue
+        val underKettuData = i > 0 && isKettuDataFolderName(segments[i - 1])
+        val matchesKnownBot = botId.lowercase(Locale.ROOT) in normalizedBotIds
+        if (underKettuData || matchesKnownBot) return true
+    }
+    return false
+}
+
+/**
+ * Classifies whether a workflow [task] belongs to a Bot's private workspace rather than the
+ * normal Home project list, preventing an unregistered `workspace` project row from appearing.
+ *
+ * Tasks whose [TaskSummary.projectPath] belongs to an explicitly registered project on the host
+ * remain visible under that project (matching Desktop sidebar behavior).
+ */
+internal fun isBotWorkflowTask(
+    task: TaskSummary,
+    allSessionsById: Map<String, SessionSummary>,
+    registeredProjectPaths: Set<String>,
+    bots: List<BotView>,
+    botIds: Set<String> = bots.mapTo(HashSet(bots.size)) { it.id },
+): Boolean {
+    val normalizedPath = normalizeProjectPathKey(task.projectPath)
+    if (normalizedPath.isNotEmpty() && normalizedPath in registeredProjectPaths) return false
+
+    val fromSid = task.from?.sessionId?.takeIf { it.isNotBlank() }
+    if (fromSid != null) {
+        val originSession = allSessionsById[fromSid]
+        if (originSession != null && (originSession.isBotMain || originSession.isBotWork)) {
+            return true
+        }
+        if (bots.any { bot -> bot.mainSessionId == fromSid || bot.chatForSessionId(fromSid) != null }) {
+            return true
+        }
+    }
+
+    for (sid in allTaskStepSessionIds(task)) {
+        val stepSession = allSessionsById[sid]
+        if (stepSession != null && (stepSession.isBotMain || stepSession.isBotWork)) {
+            return true
+        }
+    }
+
+    return isBotWorkspaceDirectoryPath(task.projectPath, botIds)
 }
 
 /**

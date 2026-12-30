@@ -29,11 +29,14 @@ import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.put
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.HostUiState
 import sh.kettu.android.ui.common.HostLinkVisual
+import sh.kettu.android.ui.projects.resolveProjectPageTarget
 import sh.kettu.kit.core.HostChannel
 import sh.kettu.kit.core.HostEvent
 import sh.kettu.kit.core.KettuJson
@@ -749,6 +752,97 @@ class HomeProjectsCompletenessTest {
         } finally {
             h1.stop()
             h2.stop()
+        }
+    }
+
+    @Test
+    fun `unregistered fallback project rows disable host project actions and open safely in ProjectPage`() {
+        val h = host("Ubuntu", 13)
+        try {
+            val activeProject = Project(path = "/work/quantdesk", name = "quantdesk", lastOpenedAt = 3_000.0)
+            val archivedProject = Project(
+                path = "/work/legacy",
+                name = "Legacy",
+                archivedAt = 1_500.0,
+                lastOpenedAt = 1_500.0,
+            )
+            val scratchSession = SessionSummary(
+                id = "s-scratch",
+                agentId = "codex",
+                projectPath = "/home/demo/.local/share/kettu/scratch/scratch-2026-12-30-a1b2c3",
+                scratch = true,
+                title = "Scratch",
+                status = SessionStatus.READY,
+                origin = SessionOrigin.USER,
+                createdAt = 1_000.0,
+                updatedAt = 1_800.0,
+            )
+            val state = hostState(
+                h,
+                projects = listOf(activeProject, archivedProject),
+                sessions = listOf(
+                    scratchSession,
+                    session("s-active", "/work/quantdesk", updatedAt = 3_000.0),
+                    session("s-archived", "/work/legacy", updatedAt = 2_500.0),
+                    session("s-unreg", "/work/cli-tools", updatedAt = 2_000.0),
+                ),
+            )
+
+            val rows = HomeProject.rowsForHost(h, state)
+            val noProjectRow = rows.first { it.project == null }
+            val activeRow = rows.first { it.project?.path == "/work/quantdesk" }
+            val archivedFallbackRow = rows.first { it.project?.path == "/work/legacy" }
+            val unregisteredFallbackRow = rows.first { it.project?.path == "/work/cli-tools" }
+
+            assertFalse(noProjectRow.isRegisteredProject)
+            assertFalse(noProjectRow.canManageRegisteredProject)
+            assertTrue(noProjectRow.canPinOrSortOnHost)
+
+            assertTrue(activeRow.isRegisteredProject)
+            assertTrue(activeRow.canManageRegisteredProject)
+            assertTrue(activeRow.canPinOrSortOnHost)
+
+            assertTrue(archivedFallbackRow.isRegisteredProject)
+            assertTrue(archivedFallbackRow.canManageRegisteredProject)
+            assertTrue(archivedFallbackRow.canPinOrSortOnHost)
+
+            assertFalse(unregisteredFallbackRow.isRegisteredProject)
+            assertFalse(unregisteredFallbackRow.canManageRegisteredProject)
+            assertFalse(unregisteredFallbackRow.canPinOrSortOnHost)
+
+            // Opening the unregistered fallback row keeps its folder name and live sessions
+            // instead of misreporting "This project is gone".
+            val fallbackTarget = resolveProjectPageTarget(h, state, rows, "/work/cli-tools")
+            assertNull(fallbackTarget.registeredProject)
+            assertEquals("cli-tools", fallbackTarget.displayProject?.name)
+            assertEquals(listOf("s-unreg"), fallbackTarget.currentItem.nodes.map { it.parentId })
+            assertFalse(fallbackTarget.isGone)
+            assertFalse(fallbackTarget.isRegisteredProject)
+            assertFalse(fallbackTarget.canSortOnHost)
+
+            // Opening a registered project with a trailing slash still resolves as registered.
+            val registeredTarget = resolveProjectPageTarget(h, state, rows, "/work/quantdesk/")
+            assertNotNull(registeredTarget.registeredProject)
+            assertEquals("/work/quantdesk", registeredTarget.registeredProject?.path)
+            assertFalse(registeredTarget.isGone)
+            assertTrue(registeredTarget.isRegisteredProject)
+            assertTrue(registeredTarget.canSortOnHost)
+
+            // Opening a path that is neither registered nor backed by live nodes reports gone.
+            val goneTarget = resolveProjectPageTarget(h, state, rows, "/work/deleted-proj")
+            assertNull(goneTarget.registeredProject)
+            assertNull(goneTarget.displayProject)
+            assertTrue(goneTarget.isGone)
+            assertFalse(goneTarget.canSortOnHost)
+
+            // Opening No project remains valid and sortable.
+            val noProjectTarget = resolveProjectPageTarget(h, state, rows, null)
+            assertNull(noProjectTarget.registeredProject)
+            assertNull(noProjectTarget.displayProject)
+            assertFalse(noProjectTarget.isGone)
+            assertTrue(noProjectTarget.canSortOnHost)
+        } finally {
+            h.stop()
         }
     }
 }

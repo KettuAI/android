@@ -10,6 +10,8 @@ import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.HostUiState
 import sh.kettu.android.ui.common.HostLinkVisual
 import sh.kettu.kit.client.FixtureChannel
+import sh.kettu.kit.model.BotSessionRef
+import sh.kettu.kit.model.BotView
 import sh.kettu.kit.model.HeldByUser
 import sh.kettu.kit.model.Project
 import sh.kettu.kit.model.SessionAttention
@@ -358,6 +360,174 @@ class WorkflowTaskHomeTreeTest {
             val cache = hostHomeDerivedCache(host, state)
             assertEquals(1, cache.needsCount, "Waiting scratch task must not be double counted")
             assertEquals(0, cache.runningCount)
+        } finally {
+            host.stop()
+        }
+    }
+
+    @Test
+    fun `bot workflow tasks in unregistered bot workspaces are excluded from Home and do not synthesize workspace rows`() {
+        val host = testHost()
+        try {
+            val regularProject = Project(path = "/work/quantdesk", name = "quantdesk")
+            val linuxBotWorkspace = "/home/demo/.local/share/kettu/bots/bot-878ebbaa5957/workspace"
+            val winBotWorkspace = """C:\Users\demo\AppData\Roaming\Kettu\bots\bot-win\workspace"""
+            val customDataBotWorkspace = "/srv/agent-data/bots/bot-878ebbaa5957/workspace"
+
+            val botMainOrigin = SessionSummary(
+                id = "sess-bot-main",
+                agentId = "antigravity",
+                projectPath = linuxBotWorkspace,
+                title = "Strategy monitor",
+                status = SessionStatus.READY,
+                origin = SessionOrigin.BOT_MAIN,
+                bot = BotSessionRef(botId = "bot-878ebbaa5957", role = BotSessionRef.Role.MAIN),
+                createdAt = 1_000.0,
+                updatedAt = 2_000.0,
+            )
+            val botTaskWithOrigin = TaskSummary(
+                id = "task-bot-origin",
+                projectPath = linuxBotWorkspace,
+                title = "QuantDesk breakout workflow",
+                workflowId = "wf-1",
+                workflowName = "Test-first feature",
+                status = TaskStatus.DONE,
+                from = TaskFrom(sessionId = botMainOrigin.id),
+                createdAt = 1_500.0,
+                updatedAt = 2_500.0,
+            )
+            val botTaskWindowsPathOnly = TaskSummary(
+                id = "task-bot-win",
+                projectPath = winBotWorkspace,
+                title = "Windows bot workspace task",
+                workflowId = "wf-1",
+                workflowName = "Test-first feature",
+                status = TaskStatus.DONE,
+                createdAt = 1_600.0,
+                updatedAt = 2_600.0,
+            )
+            val botTaskCustomDataDir = TaskSummary(
+                id = "task-bot-custom",
+                projectPath = customDataBotWorkspace,
+                title = "Custom data dir bot task",
+                workflowId = "wf-1",
+                workflowName = "Test-first feature",
+                status = TaskStatus.DONE,
+                createdAt = 1_700.0,
+                updatedAt = 2_700.0,
+            )
+            val state = HostUiState(
+                id = host.id,
+                name = host.knownHost.name,
+                linkVisual = HostLinkVisual.Online,
+                projects = listOf(regularProject),
+                sessions = listOf(botMainOrigin),
+                tasks = listOf(botTaskWithOrigin, botTaskWindowsPathOnly, botTaskCustomDataDir),
+                bots = listOf(BotView(id = "bot-878ebbaa5957", name = "QDesk", mainSessionId = botMainOrigin.id)),
+                loaded = true,
+            )
+
+            assertTrue(
+                buildHostHomeTree(host, state).isEmpty(),
+                "Bot workspace workflow tasks must be excluded from the normal Home tree",
+            )
+            val rows = HomeProject.rowsForHost(host, state)
+            assertEquals(
+                listOf(regularProject.path),
+                rows.map { it.project?.path },
+                "Must not synthesize unregistered workspace project rows for Bot workflow tasks",
+            )
+        } finally {
+            host.stop()
+        }
+    }
+
+    @Test
+    fun `bot-started workflow task in an explicitly registered project stays visible under that project`() {
+        val host = testHost()
+        try {
+            val registered = Project(path = "/work/quantdesk", name = "quantdesk")
+            val botMainOrigin = SessionSummary(
+                id = "sess-bot-main",
+                agentId = "antigravity",
+                projectPath = "/home/demo/.local/share/kettu/bots/bot-878ebbaa5957/workspace",
+                title = "Bot chat",
+                status = SessionStatus.READY,
+                origin = SessionOrigin.BOT_MAIN,
+                bot = BotSessionRef(botId = "bot-878ebbaa5957", role = BotSessionRef.Role.MAIN),
+                createdAt = 1_000.0,
+                updatedAt = 2_000.0,
+            )
+            val taskInRegisteredProject = TaskSummary(
+                id = "task-in-quantdesk",
+                projectPath = registered.path,
+                title = "Refactor engine",
+                workflowId = "wf-1",
+                workflowName = "Feature flow",
+                status = TaskStatus.DONE,
+                from = TaskFrom(sessionId = botMainOrigin.id),
+                createdAt = 1_500.0,
+                updatedAt = 2_500.0,
+            )
+            val state = HostUiState(
+                id = host.id,
+                name = host.knownHost.name,
+                linkVisual = HostLinkVisual.Online,
+                projects = listOf(registered),
+                sessions = listOf(botMainOrigin),
+                tasks = listOf(taskInRegisteredProject),
+                bots = listOf(BotView(id = "bot-878ebbaa5957", name = "QDesk", mainSessionId = botMainOrigin.id)),
+                loaded = true,
+            )
+
+            val rows = HomeProject.rowsForHost(host, state)
+            assertEquals(listOf(registered.path), rows.map { it.project?.path })
+            assertEquals(listOf("task-in-quantdesk"), rows.single().nodes.map { it.parentId })
+        } finally {
+            host.stop()
+        }
+    }
+
+    @Test
+    fun `user workflow task in a non-Kettu workspace folder is not misclassified as a Bot workspace`() {
+        val host = testHost()
+        try {
+            val userWorkspacePath = "/work/my-team/bots/sample/workspace"
+            val userOrigin = SessionSummary(
+                id = "sess-user",
+                agentId = "codex",
+                projectPath = userWorkspacePath,
+                title = "Build sample",
+                status = SessionStatus.READY,
+                origin = SessionOrigin.USER,
+                createdAt = 1_000.0,
+                updatedAt = 1_500.0,
+            )
+            val userTask = TaskSummary(
+                id = "task-user-ws",
+                projectPath = userWorkspacePath,
+                title = "Ship sample workspace",
+                workflowId = "wf-1",
+                workflowName = "Feature flow",
+                status = TaskStatus.DONE,
+                from = TaskFrom(sessionId = userOrigin.id),
+                createdAt = 1_600.0,
+                updatedAt = 2_000.0,
+            )
+            val state = HostUiState(
+                id = host.id,
+                name = host.knownHost.name,
+                linkVisual = HostLinkVisual.Online,
+                sessions = listOf(userOrigin),
+                tasks = listOf(userTask),
+                loaded = true,
+            )
+
+            assertFalse(isBotWorkspaceDirectoryPath(userWorkspacePath))
+            val rows = HomeProject.rowsForHost(host, state)
+            assertEquals(listOf(userWorkspacePath), rows.map { it.project?.path })
+            assertEquals(listOf("task-user-ws"), rows.single().nodes.map { it.parentId })
+            assertFalse(rows.single().isRegisteredProject)
         } finally {
             host.stop()
         }

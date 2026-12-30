@@ -146,8 +146,20 @@ internal data class HomeProject(
     val nodes: List<HomeNode>,
     /** Whether this project had any live nodes before pinned items were lifted into Pinned. */
     val hasUnliftedNodes: Boolean = nodes.isNotEmpty(),
+    /**
+     * Whether [project] is registered in the host's project list (`projects.list`).
+     * False for `No project` (`project == null`) and synthetic fallback rows created from live
+     * sessions/tasks in an unregistered folder.
+     */
+    val isRegisteredProject: Boolean = project != null,
 ) {
     val id: String = "${host.id}/${project?.path ?: ":none"}"
+
+    /** True when host `projects.*` management RPCs (edit, archive, remove, worktree) can run. */
+    val canManageRegisteredProject: Boolean get() = project != null && isRegisteredProject
+
+    /** True when host pin and session-sort RPCs can run (registered projects and `No project`). */
+    val canPinOrSortOnHost: Boolean get() = project == null || isRegisteredProject
 
     val displayName: String get() = project?.name ?: KettuStrings.t("No project")
 
@@ -420,6 +432,7 @@ internal data class HomeProject(
                         hostState = state,
                         project = null,
                         nodes = scratch.sortedWith(latestFirst),
+                        isRegisteredProject = false,
                     ),
                 )
             }
@@ -444,7 +457,15 @@ internal data class HomeProject(
             }
             for (project in pinned + unpinned) {
                 val list = byPath[project.path].orEmpty().sortedWith(latestFirst)
-                out.add(HomeProject(host = host, hostState = state, project = project, nodes = list))
+                out.add(
+                    HomeProject(
+                        host = host,
+                        hostState = state,
+                        project = project,
+                        nodes = list,
+                        isRegisteredProject = true,
+                    ),
+                )
             }
 
             // Include fallback rows for live non-scratch sessions whose project is not yet in
@@ -469,6 +490,7 @@ internal data class HomeProject(
                         hostState = state,
                         project = fallbackProject,
                         nodes = sortedNodes,
+                        isRegisteredProject = archivedMatch != null,
                     )
                 }.sortedWith(
                     compareByDescending<HomeProject> { it.updatedAt }

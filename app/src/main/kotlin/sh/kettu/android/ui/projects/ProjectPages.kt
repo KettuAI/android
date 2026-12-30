@@ -156,6 +156,7 @@ import sh.kettu.android.ui.home.formatShortAgo
 import sh.kettu.android.ui.home.handleArchiveSessionRequest
 import sh.kettu.android.ui.home.isWaitingUser
 import sh.kettu.android.ui.home.isWorking
+import sh.kettu.android.ui.home.normalizeProjectPathKey
 import sh.kettu.android.ui.home.sessionSortLabel
 import sh.kettu.android.ui.home.toSegmentStates
 import sh.kettu.android.ui.main.LocalTabletDetailHasBack
@@ -207,6 +208,60 @@ private data class ProjectBotWorkItem(
     val home: HostModel,
     val summary: SessionSummary,
 )
+
+/**
+ * Resolved project-page target separating host-registered projects (`projects.list`) from
+ * synthetic Home fallback rows (live sessions/tasks in an unregistered folder) and truly gone
+ * projects.
+ */
+internal data class ResolvedProjectPageTarget(
+    val registeredProject: Project?,
+    val displayProject: Project?,
+    val currentItem: HomeProject,
+    val isGone: Boolean,
+) {
+    val isRegisteredProject: Boolean get() = registeredProject != null
+    val canSortOnHost: Boolean get() = !isGone && currentItem.canPinOrSortOnHost
+}
+
+internal fun resolveProjectPageTarget(
+    host: HostModel,
+    hostState: HostUiState,
+    hostProjects: List<HomeProject>,
+    activePath: String?,
+): ResolvedProjectPageTarget {
+    val targetKey = activePath?.let(::normalizeProjectPathKey)?.takeIf { it.isNotEmpty() }
+    val registeredProject = if (targetKey == null) {
+        null
+    } else {
+        hostState.projects.firstOrNull {
+            it.path == activePath || normalizeProjectPathKey(it.path) == targetKey
+        }
+    }
+    val matchedHomeProject = if (activePath == null) {
+        hostProjects.firstOrNull { it.project == null }
+    } else {
+        hostProjects.firstOrNull { row ->
+            val p = row.project?.path ?: return@firstOrNull false
+            p == activePath || (targetKey != null && normalizeProjectPathKey(p) == targetKey)
+        }
+    }
+    val displayProject = registeredProject ?: matchedHomeProject?.project
+    val isRegistered = registeredProject != null
+    val currentItem = matchedHomeProject ?: HomeProject(
+        host = host,
+        hostState = hostState,
+        project = displayProject,
+        nodes = emptyList(),
+        isRegisteredProject = isRegistered,
+    )
+    return ResolvedProjectPageTarget(
+        registeredProject = registeredProject,
+        displayProject = displayProject,
+        currentItem = currentItem,
+        isGone = activePath != null && displayProject == null,
+    )
+}
 
 /**
  * Full Project / No project screen (1:1 parity with iOS `ProjectPage.swift` & `NoProjectPage.swift`):
@@ -268,26 +323,36 @@ fun ProjectPageScreen(
     var pendingStopTask by remember { mutableStateOf<TaskSummary?>(null) }
 
     val online = hostState.effectiveLinkVisual() == HostLinkVisual.Online
-    val project = remember(activePath, hostState.projects) {
-        activePath?.let { p -> hostState.projects.firstOrNull { it.path == p } }
+    val hostProjects = remember(host, hostState) { HomeProject.rowsForHost(host, hostState) }
+    val resolvedTarget = remember(host, hostState, hostProjects, activePath) {
+        resolveProjectPageTarget(
+            host = host,
+            hostState = hostState,
+            hostProjects = hostProjects,
+            activePath = activePath,
+        )
     }
-    val isRepo = gitStatus?.repo != null || project?.isRepository == true
+    val project = resolvedTarget.registeredProject
+    val displayProject = resolvedTarget.displayProject
+    val currentItem = resolvedTarget.currentItem
+    val isGone = resolvedTarget.isGone
+    val isRepo = gitStatus?.repo != null || displayProject?.isRepository == true
 
-    // Fetch Git status whenever switching projects while online.
-    LaunchedEffect(online, activePath) {
+    // Fetch Git status whenever switching registered projects while online.
+    LaunchedEffect(online, activePath, project?.path) {
         gitStatus = null
-        val path = activePath ?: return@LaunchedEffect
+        val path = project?.path ?: return@LaunchedEffect
         if (!online) return@LaunchedEffect
         gitStatus = runCatching { host.client.gitStatus(path) }.getOrNull()
     }
 
-    val hostProjects = remember(host, hostState) { HomeProject.rowsForHost(host, hostState) }
-    val currentItem = remember(hostProjects, activePath, project) {
-        hostProjects.firstOrNull { it.project?.path == activePath }
-            ?: HomeProject(host = host, hostState = hostState, project = project, nodes = emptyList())
-    }
-    val switcherChoices = remember(hostProjects, currentItem, activePath) {
-        if (hostProjects.any { it.project?.path == activePath }) hostProjects
+    val switcherChoices = remember(hostProjects, currentItem, activePath, isGone) {
+        val targetKey = activePath?.let(::normalizeProjectPathKey)?.takeIf { it.isNotEmpty() }
+        val alreadyListed = hostProjects.any { row ->
+            val p = row.project?.path
+            p == activePath || (targetKey != null && p != null && normalizeProjectPathKey(p) == targetKey)
+        }
+        if (alreadyListed || isGone) hostProjects
         else listOf(currentItem) + hostProjects
     }
     val hasTitleMenu = switcherChoices.size > 1 || project != null
@@ -337,10 +402,10 @@ fun ProjectPageScreen(
     val filteredNodes = remember(allNodes, trimmedQuery) {
         if (trimmedQuery.isEmpty()) allNodes else allNodes.filter { it.matches(trimmedQuery) }
     }
-    val groups = remember(filteredNodes, project, hostState.noProject) {
-        val sort = (if (project == null) hostState.noProject?.sessionSort else project.sessionSort)
+    val groups = remember(filteredNodes, displayProject, activePath, hostState.noProject) {
+        val sort = (if (activePath == null) hostState.noProject?.sessionSort else displayProject?.sessionSort)
             ?: SessionSort.ACTIVITY
-        val order = if (project == null) hostState.noProject?.sessionOrder else project.sessionOrder
+        val order = if (activePath == null) hostState.noProject?.sessionOrder else displayProject?.sessionOrder
         val pinnedSort = hostState.noProject?.pinnedSessionSort ?: SessionSort.PIN
         val pinnedOrder = hostState.noProject?.pinnedSessionOrder
         ProjectSessionOrder.groups(
@@ -551,7 +616,9 @@ fun ProjectPageScreen(
                     hostId = host.id,
                     hostState = hostState,
                     project = project,
+                    displayProject = displayProject,
                     pinSpec = projectPinSpec,
+                    canSortOnHost = resolvedTarget.canSortOnHost,
                     currentSessionSort = currentItem.currentSessionSort,
                     isRepo = isRepo,
                     sessionCount = allNodes.size,
@@ -589,9 +656,11 @@ fun ProjectPageScreen(
                         }
                     },
                     onChangeSessionSort = { sort ->
-                        scope.launch {
-                            ProjectRpcActions.setProjectSessionSort(host, activePath, sort)
-                                .onFailure { host.reportActionError(it.message) }
+                        if (resolvedTarget.canSortOnHost) {
+                            scope.launch {
+                                ProjectRpcActions.setProjectSessionSort(host, project?.path, sort)
+                                    .onFailure { host.reportActionError(it.message) }
+                            }
                         }
                     },
                     botsAtWork = botsAtWork,
@@ -638,7 +707,7 @@ fun ProjectPageScreen(
                             .fillMaxSize()
                             .kettuHazeSource(hazeState),
                     ) {
-                        if (activePath != null && project == null) {
+                        if (isGone) {
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
@@ -694,10 +763,10 @@ fun ProjectPageScreen(
                                         )
                                         if (trimmedQuery.isEmpty()) {
                                             Text(
-                                                text = if (project == null) {
+                                                text = if (displayProject == null) {
                                                     KettuStrings.tf("No sessions outside a project on %@.", hostState.name)
                                                 } else {
-                                                    KettuStrings.tf("Sessions started in %@ show here.", project.name)
+                                                    KettuStrings.tf("Sessions started in %@ show here.", displayProject.name)
                                                 },
                                                 style = KettuType.facts,
                                                 color = colors.ink3,
@@ -1129,7 +1198,9 @@ private fun ProjectTopBar(
     hostId: String,
     hostState: HostUiState,
     project: Project?,
+    displayProject: Project?,
     pinSpec: PinMenuSpec?,
+    canSortOnHost: Boolean,
     currentSessionSort: SessionSort,
     isRepo: Boolean,
     sessionCount: Int,
@@ -1233,17 +1304,23 @@ private fun ProjectTopBar(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        if (project != null) {
+                        if (activePath == null) {
+                            DashedFolderMark(size = 16.dp, color = colors.iconInk)
+                        } else if (displayProject != null) {
                             ProjectIconMark(
-                                icon = project.icon,
+                                icon = displayProject.icon,
                                 size = 16.dp,
                                 isRepository = isRepo,
                             )
                         } else {
-                            DashedFolderMark(size = 16.dp, color = colors.iconInk)
+                            KettuIconView(icon = KettuIcon.Folder, size = 16.dp, tint = colors.iconInk)
                         }
                         Text(
-                            text = project?.name ?: KettuStrings.t("No project"),
+                            text = when {
+                                displayProject != null -> displayProject.name
+                                activePath != null -> hostState.projectName(activePath)
+                                else -> KettuStrings.t("No project")
+                            },
                             style = KettuType.navTitle.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold),
                             color = colors.ink,
                             maxLines = 1,
@@ -1417,6 +1494,8 @@ private fun ProjectTopBar(
                     }
                 }
 
+                val hasMoreMenu = pinSpec != null || canSortOnHost || project != null
+                if (hasMoreMenu) {
                 Box {
                     KettuGlassIconButton(
                         icon = KettuIcon.More,
@@ -1441,21 +1520,23 @@ private fun ProjectTopBar(
                                     onUnpin = onUnpinProject,
                                 )
                             }
-                            DropdownMenuItem(
-                                text = {
-                                    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                                        Text(KettuStrings.t("Sort by"), style = KettuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.ink)
-                                        Text(sessionSortLabel(currentSessionSort), style = KettuType.facts, color = colors.ink3)
-                                    }
-                                },
-                                leadingIcon = { KettuIconView(icon = KettuIcon.Sort, size = 16.dp, tint = colors.ink) },
-                                trailingIcon = { KettuIconView(icon = KettuIcon.ChevronRight, size = 14.dp, tint = colors.faint) },
-                                enabled = online,
-                                onClick = {
-                                    onMoreMenuChange(false)
-                                    sortMenuOpen = true
-                                },
-                            )
+                            if (canSortOnHost) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                            Text(KettuStrings.t("Sort by"), style = KettuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.ink)
+                                            Text(sessionSortLabel(currentSessionSort), style = KettuType.facts, color = colors.ink3)
+                                        }
+                                    },
+                                    leadingIcon = { KettuIconView(icon = KettuIcon.Sort, size = 16.dp, tint = colors.ink) },
+                                    trailingIcon = { KettuIconView(icon = KettuIcon.ChevronRight, size = 14.dp, tint = colors.faint) },
+                                    enabled = online,
+                                    onClick = {
+                                        onMoreMenuChange(false)
+                                        sortMenuOpen = true
+                                    },
+                                )
+                            }
                             if (project != null) {
                                 HorizontalDivider(thickness = 0.5.dp, color = colors.line)
                                 DropdownMenuItem(
@@ -1572,7 +1653,7 @@ private fun ProjectTopBar(
                         )
                     }
 
-                    if (sortMenuOpen) {
+                    if (canSortOnHost && sortMenuOpen) {
                         DropdownMenu(
                             expanded = sortMenuOpen,
                             onDismissRequest = { sortMenuOpen = false },
@@ -1596,6 +1677,7 @@ private fun ProjectTopBar(
                             }
                         }
                     }
+                }
                 }
             }
         }
