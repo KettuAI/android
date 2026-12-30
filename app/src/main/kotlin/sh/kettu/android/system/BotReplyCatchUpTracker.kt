@@ -441,7 +441,7 @@ internal class BotReplyCatchUpTracker(
         liveNotifiedAtMs[liveKey(hostId, sessionId)] = clock()
         if (summary != null) {
             val reply = extractReplyId(summary) ?: return
-            recordHandledReplyLocked(hostId, sessionId, reply, live = true)
+            recordHandledReplyLocked(hostId, sessionId, reply)
         }
     }
 
@@ -469,7 +469,7 @@ internal class BotReplyCatchUpTracker(
         store.remove(hostId)
     }
 
-    private fun recordHandledReplyLocked(hostId: String, sessionId: String, reply: HandledBotReply, live: Boolean = false) {
+    private fun recordHandledReplyLocked(hostId: String, sessionId: String, reply: HandledBotReply) {
         val record = loadRecordLocked(hostId)
         val prev = record.handledReplies[sessionId]
         if (prev == null && reply.endedAtMs <= record.baselineWaterMarkMs) return
@@ -486,7 +486,7 @@ internal class BotReplyCatchUpTracker(
                 baselineWaterMarkMs = nextWatermark,
             ),
         )
-        if (!live) liveNotifiedAtMs.remove(liveKey(hostId, sessionId))
+        liveNotifiedAtMs.remove(liveKey(hostId, sessionId))
     }
 
     private fun loadRecordLocked(hostId: String): HostBotReplyRecord {

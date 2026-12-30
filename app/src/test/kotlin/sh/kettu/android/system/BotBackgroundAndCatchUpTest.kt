@@ -491,19 +491,20 @@ class BotBackgroundAndCatchUpTest {
             ),
         )
         assertEquals(listOf("s-a-main"), afterOnlineEdge.map { it.sessionId })
-        for ((id, offset) in mapOf("ahead" to 6_000L, "behind" to -6_000L)) {
-            val edge = nowMs - offset + 2_000L
-            fun turn(time: Long) = botMainSession(id, endedAtMs = time)
-            fun live() = restartedTracker.markLiveNotified("host-1", id, null)
+        for ((id, offset) in mapOf("seen" to 6_000L, "online" to -6_000L, "reconnect" to 0L)) {
+            fun turn(delta: Long) = botMainSession(id, endedAtMs = nowMs - offset + 2_000L + delta)
             fun delivered(s: SessionSummary, bound: Long? = offset) = restartedTracker.reconcileOnReconnect(
                 "host-1", BotReplyCatchUpTracker.collectSnapshots(listOf(s), bots), minClockOffsetMs = bound).isNotEmpty()
-            live(); restartedTracker.markSessionSeen("host-1", id, turn(50_000)); assertFalse(delivered(turn(edge)))
-            live(); assertTrue(delivered(turn(edge + 1)) && delivered(turn(edge + 2), null))
-            live(); assertFalse(delivered(turn(edge + 3).copy(lastTurn = null)))
-            live(); restartedTracker.markSeenOrHandledOnline("host-1", turn(edge + 4).copy(attention = SessionAttention.NONE))
-            assertTrue(delivered(turn(edge + 5), null))
-            restartedTracker.markSessionSeen("host-1", id, turn(edge + 6)); nowMs += if (offset > 0) 10_000 else 60_000
-            assertTrue(delivered(turn(edge + 7), null))
+            restartedTracker.markLiveNotified("host-1", id, null)
+            assertFalse(delivered(turn(0)))
+            restartedTracker.markLiveNotified("host-1", id, null)
+            assertTrue(delivered(turn(1)))
+            val first = turn(2)
+            restartedTracker.markLiveNotified("host-1", id, first)
+            if (id == "seen") restartedTracker.markSessionSeen("host-1", id, first)
+            if (id == "online") restartedTracker.markSeenOrHandledOnline("host-1", first.copy(attention = SessionAttention.NONE))
+            if (id == "reconnect") assertFalse(delivered(first))
+            assertTrue(delivered(turn(3), null))
         }
     }
 
