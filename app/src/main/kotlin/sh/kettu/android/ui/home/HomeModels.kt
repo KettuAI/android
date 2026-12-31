@@ -562,46 +562,73 @@ internal fun normalizeProjectPathKey(path: String): String =
 private fun projectOwnedNormalizedPathKeys(project: Project): Set<String> =
     HostFolderPath.projectOwnedPathKeys(project)
 
+internal fun isHomeProjectInDragBucket(
+    item: HomeProject,
+    allowOfflineDrag: Boolean,
+): Boolean = item.project != null && (allowOfflineDrag || (item.canReorderOnHost && item.project.canMove))
+
 internal data class HomeProjectDragBuckets(
     val noProjects: List<HomeProject>,
+    val pinnedAll: List<HomeProject>,
     val pinnedReorderable: List<HomeProject>,
-    val pinnedFixed: List<HomeProject>,
+    val unpinnedAll: List<HomeProject>,
     val unpinnedReorderable: List<HomeProject>,
-    val unpinnedFixed: List<HomeProject>,
 )
 
 /**
- * Splits project rows into reorderable drag buckets and non-reorderable fixed rows so single-host
- * drag-reorder (`!allowOfflineDrag`) excludes unregistered/archived fallback rows from drag targets.
+ * Splits project rows into display buckets while keeping non-reorderable fallback rows out of
+ * single-host drag targets (`!allowOfflineDrag`) without disturbing their sorted display order.
  */
 internal fun partitionHomeProjectDragBuckets(
     items: List<HomeProject>,
     allowOfflineDrag: Boolean,
 ): HomeProjectDragBuckets {
     val noProjects = mutableListOf<HomeProject>()
+    val pinnedAll = mutableListOf<HomeProject>()
     val pinnedReorderable = mutableListOf<HomeProject>()
-    val pinnedFixed = mutableListOf<HomeProject>()
+    val unpinnedAll = mutableListOf<HomeProject>()
     val unpinnedReorderable = mutableListOf<HomeProject>()
-    val unpinnedFixed = mutableListOf<HomeProject>()
     for (item in items) {
         if (item.project == null) {
             noProjects.add(item)
             continue
         }
-        val inDragBucket = allowOfflineDrag || (item.canReorderOnHost && item.project.canMove)
+        val inDragBucket = isHomeProjectInDragBucket(item, allowOfflineDrag)
         if (item.isPinned) {
-            if (inDragBucket) pinnedReorderable.add(item) else pinnedFixed.add(item)
+            pinnedAll.add(item)
+            if (inDragBucket) pinnedReorderable.add(item)
         } else {
-            if (inDragBucket) unpinnedReorderable.add(item) else unpinnedFixed.add(item)
+            unpinnedAll.add(item)
+            if (inDragBucket) unpinnedReorderable.add(item)
         }
     }
     return HomeProjectDragBuckets(
         noProjects = noProjects,
+        pinnedAll = pinnedAll,
         pinnedReorderable = pinnedReorderable,
-        pinnedFixed = pinnedFixed,
+        unpinnedAll = unpinnedAll,
         unpinnedReorderable = unpinnedReorderable,
-        unpinnedFixed = unpinnedFixed,
     )
+}
+
+/**
+ * Places [reorderedDraggable] back into the draggable slots of [allInBucket] so fixed/fallback
+ * rows preserve their exact sorted positions.
+ */
+internal fun mergeReorderedHomeProjectBucket(
+    allInBucket: List<HomeProject>,
+    reorderedDraggable: List<HomeProject>,
+    allowOfflineDrag: Boolean,
+): List<HomeProject> {
+    if (reorderedDraggable.isEmpty()) return allInBucket
+    val nextDraggable = reorderedDraggable.iterator()
+    return allInBucket.map { item ->
+        if (isHomeProjectInDragBucket(item, allowOfflineDrag) && nextDraggable.hasNext()) {
+            nextDraggable.next()
+        } else {
+            item
+        }
+    }
 }
 
 internal data class HostProjectMove(

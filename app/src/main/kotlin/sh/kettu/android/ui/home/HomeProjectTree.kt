@@ -167,6 +167,13 @@ internal fun LazyListScope.homeTreeProjectItems(
         pinnedKeys = emptyList()
         unpinnedKeys = emptyList()
         combined = LazyListKeyUtils.deduplicateByKey(items) { it.id }
+    } else if (!allowDragReorder) {
+        val buckets = partitionHomeProjectDragBuckets(items, allowOfflineDrag)
+        pinnedKeys = emptyList()
+        unpinnedKeys = emptyList()
+        combined = LazyListKeyUtils.deduplicateByKey(
+            buckets.noProjects + buckets.pinnedAll + buckets.unpinnedAll,
+        ) { it.id }
     } else {
         val buckets = partitionHomeProjectDragBuckets(items, allowOfflineDrag)
         val orderedPinned = reorderState.orderedForGroup(pinnedGroupKey, buckets.pinnedReorderable) { "tree_hdr_${it.id}" }
@@ -174,7 +181,9 @@ internal fun LazyListScope.homeTreeProjectItems(
         pinnedKeys = orderedPinned.map { "tree_hdr_${it.id}" }
         unpinnedKeys = orderedUnpinned.map { "tree_hdr_${it.id}" }
         combined = LazyListKeyUtils.deduplicateByKey(
-            buckets.noProjects + orderedPinned + buckets.pinnedFixed + orderedUnpinned + buckets.unpinnedFixed,
+            buckets.noProjects +
+                mergeReorderedHomeProjectBucket(buckets.pinnedAll, orderedPinned, allowOfflineDrag) +
+                mergeReorderedHomeProjectBucket(buckets.unpinnedAll, orderedUnpinned, allowOfflineDrag),
         ) { it.id }
     }
 

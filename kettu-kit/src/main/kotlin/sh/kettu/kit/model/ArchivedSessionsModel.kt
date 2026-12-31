@@ -77,13 +77,13 @@ object ArchivedSessionsModel {
         projects: List<Project> = emptyList(),
     ): List<SessionSummary> {
         val words = queryWords(query).map(::normalizeForSearch)
-        val ownerByKey = if (project is ArchivedProjectFilter.Project) {
-            ownerPathByNormalizedKey(projects)
+        val ownerIndex = if (project is ArchivedProjectFilter.Project) {
+            HostFolderPath.ProjectOwnerIndex.from(projects)
         } else {
-            emptyMap()
+            null
         }
-        val targetProjectKey = if (project is ArchivedProjectFilter.Project) {
-            resolveTargetProjectKey(project.path, ownerByKey)
+        val targetProjectKey = if (project is ArchivedProjectFilter.Project && ownerIndex != null) {
+            ownerIndex.resolveTargetKey(project.path)
         } else {
             ""
         }
@@ -93,7 +93,10 @@ object ArchivedSessionsModel {
                 ArchivedProjectFilter.NoProject -> if (!summary.scratch) return@filter false
                 is ArchivedProjectFilter.Project -> {
                     if (summary.scratch) return@filter false
-                    val (sessionBucketKey, _) = resolveSessionProjectBucket(summary, ownerByKey)
+                    val sessionBucketKey = ownerIndex!!.resolveSessionKey(
+                        projectPath = summary.projectPath,
+                        projectOwner = summary.projectOwner,
+                    )
                     if (sessionBucketKey != targetProjectKey) return@filter false
                 }
             }
@@ -174,7 +177,7 @@ object ArchivedSessionsModel {
         locale: Locale = Locale.getDefault(),
         projects: List<Project> = emptyList(),
     ): List<ArchivedProjectFacet> {
-        val ownerByKey = ownerPathByNormalizedKey(projects)
+        val ownerIndex = HostFolderPath.ProjectOwnerIndex.from(projects)
         val countsByKey = LinkedHashMap<String, Int>()
         val repPathByKey = HashMap<String, String>()
         val canonicalKeys = HashSet<String>()
@@ -183,17 +186,19 @@ object ArchivedSessionsModel {
             if (summary.scratch) {
                 scratchCount++
             } else {
-                val (bucketKey, repPath, isCanonicalOwner) = resolveSessionProjectBucketWithOwnerFlag(
-                    summary = summary,
-                    ownerByKey = ownerByKey,
+                val resolved = ownerIndex.resolveSessionBucket(
+                    projectPath = summary.projectPath,
+                    projectOwner = summary.projectOwner,
                 )
-                countsByKey[bucketKey] = (countsByKey[bucketKey] ?: 0) + 1
-                val existing = repPathByKey[bucketKey]
-                if (existing == null || isCanonicalOwner || (bucketKey !in canonicalKeys && repPath.length < existing.length)) {
-                    repPathByKey[bucketKey] = repPath
+                countsByKey[resolved.key] = (countsByKey[resolved.key] ?: 0) + 1
+                val existing = repPathByKey[resolved.key]
+                if (existing == null || resolved.isCanonicalOwner ||
+                    (resolved.key !in canonicalKeys && resolved.representativePath.length < existing.length)
+                ) {
+                    repPathByKey[resolved.key] = resolved.representativePath
                 }
-                if (isCanonicalOwner) {
-                    canonicalKeys.add(bucketKey)
+                if (resolved.isCanonicalOwner) {
+                    canonicalKeys.add(resolved.key)
                 }
             }
         }
@@ -307,87 +312,12 @@ object ArchivedSessionsModel {
         if (active !is ArchivedProjectFilter.Project || candidate !is ArchivedProjectFilter.Project) {
             return false
         }
-        val ownerByKey = ownerPathByNormalizedKey(projects)
-        return resolveTargetProjectKey(active.path, ownerByKey) ==
-            resolveTargetProjectKey(candidate.path, ownerByKey)
+        val ownerIndex = HostFolderPath.ProjectOwnerIndex.from(projects)
+        return ownerIndex.resolveTargetKey(active.path) == ownerIndex.resolveTargetKey(candidate.path)
     }
 
     private fun normalizeForSearch(value: String): String {
         val decomposed = Normalizer.normalize(value, Normalizer.Form.NFD)
         return diacriticRegex.replace(decomposed, "").lowercase(Locale.ROOT)
-    }
-
-    private fun ownerPathByNormalizedKey(projects: List<Project>): Map<String, String> {
-        if (projects.isEmpty()) return emptyMap()
-        val map = HashMap<String, String>(projects.size * 2)
-        val active = projects.filter { it.archivedAt == null }
-        val archived = projects.filter { it.archivedAt != null }
-        fun index(list: List<Project>) {
-            for (project in list) {
-                HostFolderPath.normalizeProjectPathKey(project.path)
-                    .takeIf { it.isNotEmpty() }
-                    ?.let { map.putIfAbsent(it, project.path) }
-            }
-            for (project in list) {
-                for (folder in project.folders.orEmpty()) {
-                    HostFolderPath.normalizeProjectPathKey(folder)
-                        .takeIf { it.isNotEmpty() }
-                        ?.let { map.putIfAbsent(it, project.path) }
-                }
-            }
-            for (project in list) {
-                for (repo in project.repositories.orEmpty()) {
-                    HostFolderPath.normalizeProjectPathKey(repo.path)
-                        .takeIf { it.isNotEmpty() }
-                        ?.let { map.putIfAbsent(it, project.path) }
-                }
-            }
-        }
-        index(active)
-        index(archived)
-        return map
-    }
-
-    private data class ResolvedProjectBucket(
-        val key: String,
-        val representativePath: String,
-        val isCanonicalOwner: Boolean,
-    )
-
-    private fun resolveSessionProjectBucketWithOwnerFlag(
-        summary: SessionSummary,
-        ownerByKey: Map<String, String>,
-    ): ResolvedProjectBucket {
-        val normPath = HostFolderPath.normalizeProjectPathKey(summary.projectPath)
-        val normOwner = summary.projectOwner?.let(HostFolderPath::normalizeProjectPathKey).orEmpty()
-        val ownedPrimary = ownerByKey[normPath] ?: ownerByKey[normOwner]
-        if (ownedPrimary != null) {
-            val key = HostFolderPath.normalizeProjectPathKey(ownedPrimary).ifEmpty { ownedPrimary }
-            return ResolvedProjectBucket(key = key, representativePath = ownedPrimary, isCanonicalOwner = true)
-        }
-        val preferredRaw = summary.projectOwner?.takeIf { it.isNotBlank() } ?: summary.projectPath
-        val key = HostFolderPath.normalizeProjectPathKey(preferredRaw).ifEmpty { preferredRaw }
-        return ResolvedProjectBucket(key = key, representativePath = preferredRaw, isCanonicalOwner = false)
-    }
-
-    private fun resolveSessionProjectBucket(
-        summary: SessionSummary,
-        ownerByKey: Map<String, String>,
-    ): Pair<String, String> {
-        val bucket = resolveSessionProjectBucketWithOwnerFlag(summary, ownerByKey)
-        return bucket.key to bucket.representativePath
-    }
-
-    private fun resolveTargetProjectKey(
-        targetPath: String,
-        ownerByKey: Map<String, String>,
-    ): String {
-        val normTarget = HostFolderPath.normalizeProjectPathKey(targetPath)
-        val ownedPrimary = ownerByKey[normTarget]
-        return if (ownedPrimary != null) {
-            HostFolderPath.normalizeProjectPathKey(ownedPrimary).ifEmpty { ownedPrimary }
-        } else {
-            normTarget.ifEmpty { targetPath }
-        }
     }
 }

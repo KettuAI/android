@@ -649,6 +649,8 @@ fun HomeScreen(
             item.host.markProjectAllRead(
                 projectPath = item.project?.path,
                 scratchOnly = item.project == null,
+                sessionIds = item.unreadSessions.map { it.id },
+                taskIds = item.unreadTasks.map { it.id },
             )
         }
     }
@@ -3142,6 +3144,13 @@ private fun LazyListScope.homeDrilldownProjectItems(
         pinnedKeys = emptyList()
         unpinnedKeys = emptyList()
         combined = LazyListKeyUtils.deduplicateByKey(items) { it.id }
+    } else if (!allowDragReorder) {
+        val buckets = partitionHomeProjectDragBuckets(items, allowOfflineDrag)
+        pinnedKeys = emptyList()
+        unpinnedKeys = emptyList()
+        combined = LazyListKeyUtils.deduplicateByKey(
+            buckets.noProjects + buckets.pinnedAll + buckets.unpinnedAll,
+        ) { it.id }
     } else {
         val buckets = partitionHomeProjectDragBuckets(items, allowOfflineDrag)
         val orderedPinned = reorderState.orderedForGroup(pinnedGroupKey, buckets.pinnedReorderable) { it.id }
@@ -3149,7 +3158,9 @@ private fun LazyListScope.homeDrilldownProjectItems(
         pinnedKeys = orderedPinned.map { it.id }
         unpinnedKeys = orderedUnpinned.map { it.id }
         combined = LazyListKeyUtils.deduplicateByKey(
-            buckets.noProjects + orderedPinned + buckets.pinnedFixed + orderedUnpinned + buckets.unpinnedFixed,
+            buckets.noProjects +
+                mergeReorderedHomeProjectBucket(buckets.pinnedAll, orderedPinned, allowOfflineDrag) +
+                mergeReorderedHomeProjectBucket(buckets.unpinnedAll, orderedUnpinned, allowOfflineDrag),
         ) { it.id }
     }
 

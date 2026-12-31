@@ -299,42 +299,104 @@ object HostFolderPath {
         return keys
     }
 
-    /**
-     * Returns normalized keys owned by the project matching [targetPath] in [projects], or just
-     * the normalized key of [targetPath] when no registered project matches.
-     */
-    fun projectOwnedPathKeys(targetPath: String, projects: List<Project>): Set<String> {
-        val keys = HashSet<String>()
-        val targetKey = normalizeProjectPathKey(targetPath)
-        if (targetKey.isNotEmpty()) keys.add(targetKey)
-        if (targetKey.isEmpty() || projects.isEmpty()) return keys
+    /** Resolved canonical bucket for a session/task path within a [ProjectOwnerIndex]. */
+    data class ResolvedProjectOwner(
+        val key: String,
+        val representativePath: String,
+        val isCanonicalOwner: Boolean,
+    )
 
-        val matched = projects.firstOrNull { normalizeProjectPathKey(it.path) == targetKey }
-            ?: projects.firstOrNull { p ->
-                p.folders.orEmpty().any { normalizeProjectPathKey(it) == targetKey } ||
-                    p.repositories.orEmpty().any { normalizeProjectPathKey(it.path) == targetKey }
+    /**
+     * Primary-path-first, idempotent project ownership index shared across Home, permission badges,
+     * mark-all-read, and archived session filtering/faceting.
+     *
+     * Precedence mirrors Home's project grouping: active projects (primary -> folders -> repos)
+     * precede archived projects (primary -> folders -> repos). Because secondary folders and repos
+     * store their owning project's already-resolved canonical owner, every mapped value is a fixed
+     * point (`resolveTargetKey(representativePath) == key`), guaranteeing facet counting and target
+     * selection always agree 1:1.
+     */
+    class ProjectOwnerIndex private constructor(
+        private val ownerByKey: Map<String, String>,
+    ) {
+        /** Resolves a session or task to its owning project bucket key and representative path. */
+        fun resolveSessionBucket(
+            projectPath: String,
+            projectOwner: String?,
+        ): ResolvedProjectOwner {
+            val normPath = normalizeProjectPathKey(projectPath)
+            val normOwner = projectOwner?.let(::normalizeProjectPathKey).orEmpty()
+            val ownedPrimary = (if (normPath.isNotEmpty()) ownerByKey[normPath] else null)
+                ?: (if (normOwner.isNotEmpty()) ownerByKey[normOwner] else null)
+            if (ownedPrimary != null) {
+                val key = normalizeProjectPathKey(ownedPrimary).ifEmpty { ownedPrimary }
+                return ResolvedProjectOwner(
+                    key = key,
+                    representativePath = ownedPrimary,
+                    isCanonicalOwner = true,
+                )
             }
-            ?: return keys
+            val preferredRaw = projectOwner?.takeIf { it.isNotBlank() } ?: projectPath
+            val key = normalizeProjectPathKey(preferredRaw).ifEmpty { preferredRaw }
+            return ResolvedProjectOwner(
+                key = key,
+                representativePath = preferredRaw,
+                isCanonicalOwner = false,
+            )
+        }
 
-        keys.addAll(projectOwnedPathKeys(matched))
-        return keys
-    }
+        /** Resolves a session or task to its normalized owning project key. */
+        fun resolveSessionKey(projectPath: String, projectOwner: String?): String =
+            resolveSessionBucket(projectPath, projectOwner).key
 
-    /**
-     * Returns whether a session at [projectPath] (with optional [projectOwner]) belongs to the
-     * target project scope represented by [rawTargetPath] and [ownedKeys].
-     */
-    fun sessionMatchesProjectScope(
-        projectPath: String,
-        projectOwner: String?,
-        rawTargetPath: String,
-        ownedKeys: Set<String>,
-    ): Boolean {
-        if (projectPath == rawTargetPath) return true
-        if (ownedKeys.isEmpty()) return false
-        val sessionKey = normalizeProjectPathKey(projectPath)
-        if (sessionKey.isNotEmpty() && sessionKey in ownedKeys) return true
-        val ownerKey = projectOwner?.let(::normalizeProjectPathKey).orEmpty()
-        return ownerKey.isNotEmpty() && ownerKey in ownedKeys
+        /** Resolves a target/filter project path to the same normalized key used for sessions. */
+        fun resolveTargetKey(targetPath: String): String {
+            val normTarget = normalizeProjectPathKey(targetPath)
+            val ownedPrimary = if (normTarget.isNotEmpty()) ownerByKey[normTarget] else null
+            return if (ownedPrimary != null) {
+                normalizeProjectPathKey(ownedPrimary).ifEmpty { ownedPrimary }
+            } else {
+                normTarget.ifEmpty { targetPath }
+            }
+        }
+
+        companion object {
+            fun from(projects: List<Project>): ProjectOwnerIndex {
+                if (projects.isEmpty()) return ProjectOwnerIndex(emptyMap())
+                val map = HashMap<String, String>(projects.size * 2)
+                val active = projects.filter { it.archivedAt == null }
+                val archived = projects.filter { it.archivedAt != null }
+                fun index(list: List<Project>) {
+                    for (project in list) {
+                        normalizeProjectPathKey(project.path)
+                            .takeIf { it.isNotEmpty() }
+                            ?.let { map.putIfAbsent(it, project.path) }
+                    }
+                    for (project in list) {
+                        val primaryKey = normalizeProjectPathKey(project.path)
+                        val canonicalOwner = (if (primaryKey.isNotEmpty()) map[primaryKey] else null)
+                            ?: project.path
+                        for (folder in project.folders.orEmpty()) {
+                            normalizeProjectPathKey(folder)
+                                .takeIf { it.isNotEmpty() }
+                                ?.let { map.putIfAbsent(it, canonicalOwner) }
+                        }
+                    }
+                    for (project in list) {
+                        val primaryKey = normalizeProjectPathKey(project.path)
+                        val canonicalOwner = (if (primaryKey.isNotEmpty()) map[primaryKey] else null)
+                            ?: project.path
+                        for (repo in project.repositories.orEmpty()) {
+                            normalizeProjectPathKey(repo.path)
+                                .takeIf { it.isNotEmpty() }
+                                ?.let { map.putIfAbsent(it, canonicalOwner) }
+                        }
+                    }
+                }
+                index(active)
+                index(archived)
+                return ProjectOwnerIndex(map)
+            }
+        }
     }
 }
