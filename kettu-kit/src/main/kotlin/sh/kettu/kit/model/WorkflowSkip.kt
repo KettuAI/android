@@ -140,9 +140,12 @@ fun canSkipTaskStep(task: TaskSummary, view: TaskView?, stepId: String): Boolean
     return workflowOfTask(task, view)?.canSkipStep(stepId, task.skippedStepIds) == true
 }
 
-/** Whether a task can end here as done, which takes a finished step: without one, it is a stop. */
+/**
+ * Whether a task can end here as done: a step is done, or handed in its work and only waits for what
+ * comes after. Without one, it is a stop.
+ */
 fun canFinishTaskEarly(task: TaskSummary): Boolean =
-    task.status == TaskStatus.RUNNING && task.steps.any { it.state == StepState.DONE && !it.skipped }
+    task.status == TaskStatus.RUNNING && task.steps.any { !it.skipped && (it.state == StepState.DONE || it.handedIn) }
 
 private val AT_WORK = setOf(StepState.RUNNING, StepState.NEEDS_YOU, StepState.ERROR)
 

@@ -919,6 +919,11 @@ data class TaskStepSummary(
      * step out: what it changed is still there. Only the host can tell; false from older ones.
      */
     val stoppedHalfway: Boolean = false,
+    /**
+     * It handed in its work and only waits for the user's review or for what comes after, so it is
+     * done where the task ends early. False from older hosts.
+     */
+    val handedIn: Boolean = false,
     /** What its latest finished round brought about, in one short line. */
     val did: String? = null,
     val rounds: Int = 0,

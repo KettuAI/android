@@ -223,6 +223,22 @@ class WorkflowSkipTest {
     }
 
     @Test
+    fun `a step that handed in its work lets a task end early, once the host tells of it`() {
+        fun waiting(more: String, status: String = "running") = ModelJson.decodeFromString<TaskSummary>(
+            """
+            {"id":"t","projectPath":"/p","title":"T","workflowId":"w","workflowName":"W","status":"$status",
+             "steps":[{"id":"a","name":"Plan","state":"needs_you"$more}]}
+            """.trimIndent(),
+        )
+        assertTrue(canFinishTaskEarly(waiting(""","handedIn":true""")))
+        assertFalse(canFinishTaskEarly(waiting(""","handedIn":true,"skipped":true""")))
+        assertFalse(canFinishTaskEarly(waiting(""","handedIn":true""", status = "cancelled")))
+        // An older host leaves the field out, and what is left out may also come as null.
+        assertFalse(canFinishTaskEarly(waiting("")))
+        assertFalse(canFinishTaskEarly(waiting(""","handedIn":null""")))
+    }
+
+    @Test
     fun `bringing a step back stops what works after it`() {
         val passed = taskOf(
             "plan" to StepState.DONE,
