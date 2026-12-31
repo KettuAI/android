@@ -115,6 +115,35 @@ class WorkflowRunTest {
     }
 
     @Test
+    fun `only a request leads to the step's session, and all else that waits to the task's page`() {
+        val waits = step("a", StepState.NEEDS_YOU).copy(sessionId = "s")
+        fun press(need: TaskNeed?, of: TaskStepSummary = waits, asking: Boolean = false) = stepPress(
+            of,
+            TaskView(
+                summary = task(of),
+                text = "",
+                pace = Pace.BALANCED,
+                workflow = Workflow(name = ""),
+                workflowHash = "",
+                rounds = listOf(RoundView(id = "r", stepId = "a", n = 1, asking = asking)),
+                needs = listOfNotNull(need),
+            ),
+        )
+        val request = TaskNeed.Asking(stepId = "a", roundId = "r", sessionId = "s")
+        assertEquals(StepPress.SESSION, press(request))
+        assertEquals(StepPress.SESSION, press(null, asking = true))
+        assertEquals(StepPress.ANSWER, press(request.copy(question = "Which one?")))
+        assertEquals(StepPress.PAGE, press(TaskNeed.Review("a", "r")))
+        assertEquals(StepPress.PAGE, press(TaskNeed.Person("a", "r")))
+        assertEquals(StepPress.PAGE, press(TaskNeed.CircuitBreaker("a", CircuitBreakerKind.MAX_ROUNDS, 5, 1.0, 5)))
+        assertEquals(StepPress.PAGE, press(request, of = waits.copy(sessionId = null)))
+        assertEquals(StepPress.RETRY, press(TaskNeed.Blocked("a", BlockedReason.NoAgent)))
+        assertEquals(StepPress.RETRY, stepPress(step("a", StepState.ERROR), view = null))
+        // The page tells what it is while the task has not been read.
+        assertEquals(StepPress.PAGE, stepPress(waits, view = null))
+    }
+
+    @Test
     fun `reads what a step's session is on, whatever shape it has`() {
         fun session(activity: String) = ModelJson.decodeFromString<SessionSummary>(
             """{"id":"s","agentId":"a","projectPath":"/p","status":"running"$activity}""",

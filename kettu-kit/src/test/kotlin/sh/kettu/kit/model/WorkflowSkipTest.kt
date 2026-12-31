@@ -271,6 +271,23 @@ class WorkflowSkipTest {
     }
 
     @Test
+    fun `a running task is at the furthest step that started, and an ended one tells what it did`() {
+        val running = taskOf(
+            "plan" to StepState.DONE,
+            "build" to StepState.NOT_REACHED,
+            "review" to StepState.NEEDS_YOU,
+            "ship" to StepState.NOT_REACHED,
+            skipped = setOf("build"),
+        )
+        assertEquals(StepPlace(2, 3), running.copy(at = 3).stepPlace)
+        // Every step up to the one it is on may have been left out.
+        assertEquals(StepPlace(1, 3), running.copy(at = 0).stepPlace)
+        assertEquals(null, running.copy(at = null).stepPlace)
+        assertEquals(StepPlace(1, 3), running.copy(at = 3, status = TaskStatus.CANCELLED).stepPlace)
+        assertEquals(StepPlace(1, 1), running.copy(at = 3, status = TaskStatus.DONE, endedEarly = true).stepPlace)
+    }
+
+    @Test
     fun `the flowchart draws only the way past a step left out`() {
         val workflow = Workflow(
             name = "",

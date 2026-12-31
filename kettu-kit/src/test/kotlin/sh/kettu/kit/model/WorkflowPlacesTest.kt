@@ -32,6 +32,18 @@ class WorkflowPlacesTest {
         ),
     )
 
+    private fun wrote(id: String, draft: Boolean = true) = ThreadEntry.Tool(
+        ToolEntry(
+            id = id,
+            title = "create_workflow",
+            status = ToolEntry.Status.COMPLETED,
+            structured = buildJsonObject {
+                if (draft) put("draft", true) else put("saved", true)
+                put("workflow_id", if (draft) "draft:aaaaaaaaaaaa" else "mine")
+            },
+        ),
+    )
+
     private fun end(id: String, taskId: String) = ThreadEntry.TaskDelivery(
         TaskDeliveryEntry(id = id, taskId = taskId, title = "T", status = TaskDeliveryEntry.Status.DONE),
     )
@@ -118,5 +130,15 @@ class WorkflowPlacesTest {
         val cards = listOf(card("x", "t", createdAt = 100.0))
         assertTrue(place(round, cards = cards, hasOlder = true).trailing.isEmpty())
         assertEquals(1, place(round, cards = cards, hasOlder = true, running = setOf("t")).trailing.size)
+    }
+
+    @Test
+    fun `a workflow written for a card has no row once the card was made`() {
+        val round = listOf(user("u1"), wrote("kept", draft = false), wrote("d1"), wrote("d2"), call("c", "wfs-aaaaaaaaaaaa"), wrote("d3"))
+        assertEquals(setOf("d1", "d2"), place(round).rounds[0].drafts)
+        assertEquals(setOf("d1", "d2"), place(round, cards = emptyList(), known = false).rounds[0].drafts)
+        // The user went on in between, so the card is about something else.
+        val later = place(listOf(user("u1"), wrote("d1")), listOf(user("u2"), call("c", "wfs-aaaaaaaaaaaa")))
+        assertTrue(later.rounds.all { it.drafts.isEmpty() })
     }
 }

@@ -29,6 +29,9 @@ data class RoundWorkflows(
     sealed interface Mark {
         /** The call that made the card [cardId]. */
         data class Card(val entryId: String, val cardId: String) : Mark
+
+        /** The call that wrote a workflow for a card to suggest. */
+        data class Draft(val entryId: String) : Mark
         data class End(val delivery: TaskDeliveryEntry) : Mark
     }
 
@@ -42,8 +45,14 @@ data class RoundWorkflows(
             val marks = ArrayList<Mark>(0)
             for (entry in round) {
                 when (entry) {
-                    is ThreadEntry.Tool -> cardIdOf(entry.entry)
-                        ?.let { marks.add(Mark.Card(entry.id, it)) }
+                    is ThreadEntry.Tool -> {
+                        val cardId = cardIdOf(entry.entry)
+                        if (cardId != null) {
+                            marks.add(Mark.Card(entry.id, cardId))
+                        } else if (entry.entry.isWorkflowDraft) {
+                            marks.add(Mark.Draft(entry.id))
+                        }
+                    }
                     is ThreadEntry.TaskDelivery -> marks.add(Mark.End(entry.entry))
                     else -> Unit
                 }
@@ -64,6 +73,8 @@ data class PlacedRound(
     val loose: List<PlacedWorkflowCard> = emptyList(),
     /** The ends that show a result of their own, by entry; the others are told by their card. */
     val ends: Map<String, WorkflowPlace> = emptyMap(),
+    /** The calls that wrote a workflow for a card made later in the round, which stands for them. */
+    val drafts: Set<String> = emptySet(),
 )
 
 data class PlacedWorkflows(
@@ -130,6 +141,7 @@ fun placeWorkflows(
                         unread = true
                     }
                 }
+                is RoundWorkflows.Mark.Draft -> Unit
                 is RoundWorkflows.Mark.End -> {
                     val taskId = mark.delivery.taskId
                     val place = places[taskId]
@@ -147,6 +159,7 @@ fun placeWorkflows(
         PlacedWorkflowCard(card, card.startedTaskId?.let { places[it] } ?: WorkflowPlace())
     return PlacedWorkflows(
         rounds = rounds.mapIndexed { i, round ->
+            val lastCard = round.marks.indexOfLast { it is RoundWorkflows.Mark.Card }
             PlacedRound(
                 cards = buildMap {
                     for (mark in round.marks) {
@@ -157,6 +170,8 @@ fun placeWorkflows(
                 },
                 loose = looseByRound[i]?.map(::placed).orEmpty(),
                 ends = shownEnds[i].associate { it.id to (places[it.taskId] ?: WorkflowPlace(end = it, below = true)) },
+                drafts = round.marks.take(lastCard.coerceAtLeast(0))
+                    .mapNotNullTo(LinkedHashSet()) { (it as? RoundWorkflows.Mark.Draft)?.entryId },
             )
         },
         trailing = trailing.map(::placed),

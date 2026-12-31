@@ -1,5 +1,6 @@
 package sh.kettu.kit.model
 
+import sh.kettu.kit.core.bool
 import sh.kettu.kit.core.obj
 import sh.kettu.kit.core.str
 
@@ -20,6 +21,15 @@ fun ToolEntry.workflowSuggestionCardId(): String? {
     }
     return null
 }
+
+/**
+ * Whether this call wrote a workflow for a suggestion to follow, rather than one to keep in the
+ * library: Kettu answers it with the id of a draft.
+ */
+val ToolEntry.isWorkflowDraft: Boolean
+    get() = status == ToolEntry.Status.COMPLETED &&
+        structured.bool("draft") == true &&
+        structured.str("workflow_id")?.startsWith("draft:") == true
 
 /**
  * Pure session-level workflow state synchronization helpers.

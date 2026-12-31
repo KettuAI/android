@@ -189,9 +189,28 @@ fun stoppedByBringBack(task: TaskSummary, workflow: Workflow, stepId: String): L
  * the ones done once the user ended the task early.
  */
 val TaskSummary.countedSteps: List<TaskStepSummary>
-    get() = steps.filter { !it.skipped && (!endedEarly || it.state == StepState.DONE) }
+    get() = steps.filter(::counts)
+
+private fun TaskSummary.counts(step: TaskStepSummary): Boolean =
+    !step.skipped && (!endedEarly || step.state == StepState.DONE)
 
 val TaskSummary.doneStepCount: Int get() = steps.count { !it.skipped && it.state == StepState.DONE }
+
+/** "4/5": a step, or a number of steps, of how many. */
+data class StepPlace(val at: Int, val total: Int)
+
+/**
+ * Where a task is, as the texts beside its name say it: while it runs, which step it is on, the
+ * furthest along that started, and after that how many it got done. Null before any step began.
+ */
+val TaskSummary.stepPlace: StepPlace?
+    get() {
+        val total = countedSteps.size
+        if (total == 0) return null
+        if (status != TaskStatus.RUNNING) return StepPlace(doneStepCount, total)
+        val begun = steps.take(at ?: return null)
+        return StepPlace(begun.count(::counts).coerceAtLeast(1), total)
+    }
 
 /**
  * The steps the end cut short, of a task the user ended early. What they changed stays, so the

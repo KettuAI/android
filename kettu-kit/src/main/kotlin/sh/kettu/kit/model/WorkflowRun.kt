@@ -39,6 +39,46 @@ fun stepLook(step: TaskStepSummary, over: Boolean): StepLook = when {
     else -> StepLook.WAIT
 }
 
+/** What the button beside a step that waits for the user does. */
+enum class StepPress {
+    /** Opens the field for the answer under the step. */
+    ANSWER,
+
+    /** Opens the step's session, which shows the request it waits on. */
+    SESSION,
+
+    /** Opens the task's page at the step: what waits there can only be dealt with there. */
+    PAGE,
+    RETRY,
+}
+
+/** @param view The task itself once it was read, which tells why the step waits. */
+fun stepPress(step: TaskStepSummary, view: TaskView?): StepPress {
+    val need = view?.needs?.firstOrNull { it.stepIdOrNull == step.id }
+    val inSession = !step.sessionId.isNullOrBlank()
+    return when {
+        stepLook(step, over = false) == StepLook.BAD -> StepPress.RETRY
+        stepQuestion(step, view) != null -> if (inSession) StepPress.ANSWER else StepPress.PAGE
+        need is TaskNeed.Blocked -> StepPress.RETRY
+        stepAsksInSession(step, view) && inSession -> StepPress.SESSION
+        else -> StepPress.PAGE
+    }
+}
+
+/** What a step asks the user, in its own words. */
+fun stepQuestion(step: TaskStepSummary, view: TaskView?): String? =
+    step.question?.takeIf { it.isNotBlank() }
+        ?: view?.needs?.firstNotNullOfOrNull { need ->
+            (need as? TaskNeed.Asking)?.takeIf { it.stepId == step.id }?.question?.takeIf { it.isNotBlank() }
+        }
+
+/** Whether a step waits on a request its session shows, such as a permission or a question. */
+fun stepAsksInSession(step: TaskStepSummary, view: TaskView?): Boolean {
+    val need = view?.needs?.firstOrNull { it.stepIdOrNull == step.id }
+    if (need != null && need != TaskNeed.Unknown) return need is TaskNeed.Asking
+    return view?.rounds?.lastOrNull { it.stepId == step.id }?.asking == true
+}
+
 /** Whether a workflow ended, however it did. A status this app does not know counts as running. */
 val TaskStatus.isOver: Boolean
     get() = this == TaskStatus.DONE || this == TaskStatus.DROPPED || this == TaskStatus.CANCELLED
