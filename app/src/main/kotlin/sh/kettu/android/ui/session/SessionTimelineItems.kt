@@ -1143,7 +1143,7 @@ private fun ThoughtStepItem(
 ) {
     val colors = Palette.colors
     val hasBody = thought.markdown.isNotBlank()
-    val showFull = hasBody && disclosures.isThoughtExpanded(thought.id)
+    val showFull = hasBody && disclosures.isEntryExpanded(thought.id)
     val duration = thought.durationMs?.takeIf { it >= 1000.0 }?.let { formatShortDuration(it) }
     val firstLine = remember(thought.markdown) { extractThoughtHeading(thought.markdown) }
     val cardShape = RoundedCornerShape(14.dp)

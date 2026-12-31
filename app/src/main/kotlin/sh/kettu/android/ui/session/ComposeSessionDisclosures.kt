@@ -19,14 +19,9 @@ class ComposeSessionDisclosures(
     private val changesShowAllCells = HashMap<String, MutableState<Boolean>>()
     private val changesFileCells = HashMap<String, MutableState<Boolean>>()
 
-    fun isThoughtExpanded(id: String, defaultExpanded: Boolean = false): Boolean {
+    fun isEntryExpanded(id: String, defaultExpanded: Boolean = false): Boolean {
         val cell = entryCells.getOrPut(id) { mutableStateOf(null) }
         return cell.value ?: store.isEntryExpanded(id, defaultExpanded)
-    }
-
-    fun isEntryExpanded(id: String, defaultExpanded: Boolean = false): Boolean {
-        val cell = entryCells.getOrPut(id) { mutableStateOf(store.isEntryExpanded(id, defaultExpanded)) }
-        return cell.value == true
     }
 
     fun setEntryExpanded(id: String, expanded: Boolean) {

@@ -1626,7 +1626,7 @@ fun BotChatScreen(
                         LazyColumn(
                             state = listState,
                             modifier = Modifier.fillMaxSize().nestedScroll(readerScroll)
-                                .onPlaced { thoughtViewport.list = it },
+                                .onPlaced(thoughtViewport::onListPlaced),
                             contentPadding = PaddingValues(top = 8.dp, bottom = threadBottomPadding),
                         ) {
                         if (sessionState.hasOlder) {

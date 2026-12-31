@@ -1408,13 +1408,12 @@ fun SessionScreen(
 
         // 2. Top banners (PlanStrip and workflow progress capsule float inside the conversation viewport below)
         val plan = sessionState.plan
-        val showFloatingPlanStrip = plan != null && !sessionState.findOpen
+        val showFloatingPlanStrip = plan != null && plan.plan.items.isNotEmpty() && !sessionState.findOpen
         val showFloatingWorkflowCrumb = owningWorkflowTask != null &&
             owningWorkflowTask.archivedAt == null &&
             !sessionState.findOpen &&
             !isSubagent &&
             (isWorkflowStepSession || (isWorkflowOriginSession && owningWorkflowTask.status == TaskStatus.RUNNING))
-        val floatingTopPillCount = (if (showFloatingWorkflowCrumb) 1 else 0) + (if (showFloatingPlanStrip) 1 else 0)
         val hasInlineOriginWorkflowRow = remember(timelineItems, owningWorkflowTask?.id) {
             val tid = owningWorkflowTask?.id ?: return@remember false
             timelineItems.any { item ->
@@ -1619,8 +1618,13 @@ fun SessionScreen(
         }
         val showCrumbNow = showFloatingWorkflowCrumb && !isBotWorkSession && owningWorkflowTask != null
         val hasFloatingHeader = showCrumbNow || showFloatingPlanStrip
-        val thoughtViewport = remember(listState, hasFloatingHeader) {
+        val thoughtViewport = remember(listState) {
             ThoughtViewport(listState, ::detachFromBottom)
+        }
+        val threadTopPadding = when {
+            showCrumbNow && showFloatingPlanStrip -> 92.dp
+            hasFloatingHeader -> 50.dp
+            else -> 8.dp
         }
         Box(
             modifier = Modifier
@@ -1672,13 +1676,9 @@ fun SessionScreen(
                     LazyColumn(
                         state = listState,
                         modifier = Modifier.fillMaxSize().nestedScroll(readerScroll).testTag("thread")
-                            .onPlaced { thoughtViewport.list = it },
+                            .onPlaced(thoughtViewport::onListPlaced),
                         contentPadding = PaddingValues(
-                            top = when (floatingTopPillCount) {
-                                0 -> 8.dp
-                                1 -> 50.dp
-                                else -> 92.dp
-                            },
+                            top = maxOf(threadTopPadding, with(density) { thoughtViewport.topInsetPx.toDp() }),
                             bottom = threadBottomPadding,
                         ),
                     ) {
@@ -2457,6 +2457,9 @@ fun SessionScreen(
 
             // Floating centered workflow progress capsule & PlanStrip overlaid over the top of the conversation viewport
             if (hasFloatingHeader) {
+                DisposableEffect(thoughtViewport) {
+                    onDispose { thoughtViewport.topInsetPx = 0 }
+                }
                 Column(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
