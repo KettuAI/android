@@ -99,6 +99,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.SubcomposeLayout
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -293,6 +294,7 @@ import sh.kettu.android.ui.session.SshExecTimelineItem
 import sh.kettu.android.ui.session.SubagentCard
 import sh.kettu.android.ui.session.TakeoverDivider
 import sh.kettu.android.ui.session.TaskDeliveryCard
+import sh.kettu.android.ui.session.ThoughtViewport
 import sh.kettu.android.ui.session.ThreadRequestTimelineCard
 import sh.kettu.android.ui.session.TurnEndRow
 import sh.kettu.android.ui.session.EmptyReplyUnderTurn
@@ -1304,6 +1306,7 @@ fun BotChatScreen(
     val hazeState = rememberKettuHazeState()
     var bottomTrayHeightPx by remember(bot.id, activeChatId) { mutableIntStateOf(0) }
     val threadBottomPadding = with(density) { bottomTrayHeightPx.toDp() } + 10.dp
+    val thoughtViewport = remember(listState) { ThoughtViewport(listState, ::detachFromBottom) }
 
     val activeAgent = remember(activeAgentId, hostState.agents) {
         hostState.agents.firstOrNull { it.id == activeAgentId }
@@ -1622,7 +1625,8 @@ fun BotChatScreen(
                         }
                         LazyColumn(
                             state = listState,
-                            modifier = Modifier.fillMaxSize().nestedScroll(readerScroll),
+                            modifier = Modifier.fillMaxSize().nestedScroll(readerScroll)
+                                .onPlaced { thoughtViewport.list = it },
                             contentPadding = PaddingValues(top = 8.dp, bottom = threadBottomPadding),
                         ) {
                         if (sessionState.hasOlder) {
@@ -1680,6 +1684,7 @@ fun BotChatScreen(
                             when (item) {
                                 is SessionTimelineItem.WorkGroup -> WorkGroupRow(
                                     group = item,
+                                    thoughtViewport = thoughtViewport,
                                     sessionId = activeSid,
                                     projectFolder = "",
                                     host = host,

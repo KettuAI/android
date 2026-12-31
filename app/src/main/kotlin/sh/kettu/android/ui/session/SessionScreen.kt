@@ -87,6 +87,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -1616,6 +1617,11 @@ fun SessionScreen(
         } else {
             18.dp
         }
+        val showCrumbNow = showFloatingWorkflowCrumb && !isBotWorkSession && owningWorkflowTask != null
+        val hasFloatingHeader = showCrumbNow || showFloatingPlanStrip
+        val thoughtViewport = remember(listState, hasFloatingHeader) {
+            ThoughtViewport(listState, ::detachFromBottom)
+        }
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -1665,7 +1671,8 @@ fun SessionScreen(
                 } else {
                     LazyColumn(
                         state = listState,
-                        modifier = Modifier.fillMaxSize().nestedScroll(readerScroll).testTag("thread"),
+                        modifier = Modifier.fillMaxSize().nestedScroll(readerScroll).testTag("thread")
+                            .onPlaced { thoughtViewport.list = it },
                         contentPadding = PaddingValues(
                             top = when (floatingTopPillCount) {
                                 0 -> 8.dp
@@ -1723,6 +1730,7 @@ fun SessionScreen(
                             is SessionTimelineItem.WorkGroup -> {
                                 WorkGroupRow(
                                     group = item,
+                                    thoughtViewport = thoughtViewport,
                                     sessionId = sessionRef.sessionId,
                                     projectFolder = projectFolder,
                                     host = host,
@@ -2448,11 +2456,11 @@ fun SessionScreen(
             }
 
             // Floating centered workflow progress capsule & PlanStrip overlaid over the top of the conversation viewport
-            val showCrumbNow = showFloatingWorkflowCrumb && !isBotWorkSession && owningWorkflowTask != null
-            if (showCrumbNow || showFloatingPlanStrip) {
+            if (hasFloatingHeader) {
                 Column(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
+                        .onSizeChanged { thoughtViewport.topInsetPx = it.height }
                         .padding(top = 8.dp, start = 16.dp, end = 16.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(6.dp),
