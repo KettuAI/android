@@ -703,6 +703,7 @@ private fun isCollapsibleWorkStep(entry: ThreadEntry): Boolean = when (entry) {
 @Composable
 internal fun WorkGroupRow(
     group: SessionTimelineItem.WorkGroup,
+    thoughtViewport: ThoughtViewport,
     sessionId: String,
     projectFolder: String,
     host: HostModel,
@@ -733,6 +734,8 @@ internal fun WorkGroupRow(
         ) {
             WorkStepItemRow(
                 step = group.steps.first(),
+                groupKey = group.stableKey,
+                thoughtViewport = thoughtViewport,
                 lone = true,
                 first = true,
                 last = true,
@@ -923,6 +926,8 @@ internal fun WorkGroupRow(
                 group.steps.forEachIndexed { index, step ->
                     WorkStepItemRow(
                         step = step,
+                        groupKey = group.stableKey,
+                        thoughtViewport = thoughtViewport,
                         lone = false,
                         first = index == 0,
                         last = index == group.steps.lastIndex,
@@ -993,6 +998,8 @@ private fun WorkMiniTile(
 @Composable
 private fun WorkStepItemRow(
     step: ThreadEntry,
+    groupKey: String,
+    thoughtViewport: ThoughtViewport,
     lone: Boolean,
     first: Boolean,
     last: Boolean,
@@ -1081,6 +1088,9 @@ private fun WorkStepItemRow(
         when (step) {
             is ThreadEntry.Thought -> ThoughtStepItem(
                 thought = step.entry,
+                placement = remember(thoughtViewport, groupKey, step.id) {
+                    ThoughtPlacement(thoughtViewport, groupKey)
+                },
                 lone = lone,
                 showSpinner = showSpinner,
                 disclosures = disclosures,
@@ -1126,21 +1136,22 @@ private fun WorkStepItemRow(
 @Composable
 private fun ThoughtStepItem(
     thought: ThoughtEntry,
+    placement: ThoughtPlacement,
     lone: Boolean = false,
     showSpinner: Boolean = false,
     disclosures: ComposeSessionDisclosures = remember { ComposeSessionDisclosures() },
 ) {
     val colors = Palette.colors
-    val showFull = disclosures.isEntryExpanded(thought.id, defaultExpanded = thought.streaming)
     val hasBody = thought.markdown.isNotBlank()
+    val showFull = hasBody && disclosures.isEntryExpanded(thought.id)
     val duration = thought.durationMs?.takeIf { it >= 1000.0 }?.let { formatShortDuration(it) }
     val firstLine = remember(thought.markdown) { extractThoughtHeading(thought.markdown) }
     val cardShape = RoundedCornerShape(14.dp)
 
-    Column(
+    placement.Card(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = if (showFull) 3.dp else 0.dp)
+            .padding(vertical = if (showFull) ExpandedThoughtPadding else 0.dp)
             .clip(cardShape)
             .then(
                 if (showFull) {
@@ -1156,8 +1167,10 @@ private fun ThoughtStepItem(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 34.dp)
+                .then(if (showFull) Modifier.background(colors.card) else Modifier)
                 .clickable(enabled = hasBody) {
-                    disclosures.toggleEntry(thought.id, defaultExpanded = thought.streaming)
+                    if (showFull) placement.anchorCollapse()
+                    disclosures.setEntryExpanded(thought.id, !showFull)
                 }
                 .padding(horizontal = if (showFull) 10.dp else 0.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -1209,7 +1222,7 @@ private fun ThoughtStepItem(
                 KettuIconView(icon = KettuIcon.ChevronDown, size = 13.dp, tint = colors.threadFaint)
             }
         }
-        if (showFull && hasBody) {
+        if (showFull) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()

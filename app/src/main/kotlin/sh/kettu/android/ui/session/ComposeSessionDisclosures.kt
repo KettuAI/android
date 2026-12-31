@@ -14,14 +14,14 @@ import sh.kettu.kit.model.SessionDisclosureStore
 class ComposeSessionDisclosures(
     val store: SessionDisclosureStore = SessionDisclosureStore(),
 ) {
-    private val entryCells = HashMap<String, MutableState<Boolean>>()
+    private val entryCells = HashMap<String, MutableState<Boolean?>>()
     private val workGroupCells = HashMap<String, MutableState<Boolean>>()
     private val changesShowAllCells = HashMap<String, MutableState<Boolean>>()
     private val changesFileCells = HashMap<String, MutableState<Boolean>>()
 
     fun isEntryExpanded(id: String, defaultExpanded: Boolean = false): Boolean {
-        val cell = entryCells.getOrPut(id) { mutableStateOf(store.isEntryExpanded(id, defaultExpanded)) }
-        return cell.value
+        val cell = entryCells.getOrPut(id) { mutableStateOf(null) }
+        return cell.value ?: store.isEntryExpanded(id, defaultExpanded)
     }
 
     fun setEntryExpanded(id: String, expanded: Boolean) {
@@ -81,7 +81,7 @@ class ComposeSessionDisclosures(
 
     fun clear() {
         store.clear()
-        entryCells.values.forEach { it.value = false }
+        entryCells.values.forEach { it.value = null }
         workGroupCells.values.forEach { it.value = false }
         changesShowAllCells.values.forEach { it.value = false }
         changesFileCells.values.forEach { it.value = false }
