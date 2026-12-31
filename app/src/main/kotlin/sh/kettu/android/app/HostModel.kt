@@ -85,6 +85,7 @@ import sh.kettu.kit.client.dismissUpdate
 import sh.kettu.kit.client.dispatchBot
 import sh.kettu.kit.client.downloadUpdate
 import sh.kettu.kit.client.exportBot
+import sh.kettu.kit.client.gitChanges
 import sh.kettu.kit.client.gitStatus as rpcGitStatus
 import sh.kettu.kit.client.gitUnwatch as rpcGitUnwatch
 import sh.kettu.kit.client.PendingSend
@@ -1098,6 +1099,30 @@ class HostModel(
     fun rememberChanges(folder: String, files: List<ChangedFile>, readAt: Double) {
         if (folder.isBlank()) return
         _knownChanges.update { it + (folder to KnownChanges(files, readAt)) }
+    }
+
+    /** The ends of workflows whose files were read, as each result asks for them once. */
+    private val changesReadFor = HashSet<String>()
+
+    /**
+     * Reads the uncommitted files of [folder] for the result of the workflow [taskId], which ended at
+     * [endedAt]. A computer that did not answer is asked again the next time. For the main thread.
+     */
+    suspend fun readChangesOnce(taskId: String, folder: String, endedAt: Double) {
+        val result = "$taskId $endedAt"
+        if (result in changesReadFor) return
+        val askedAt = state.value.hostNow()
+        try {
+            // Asked once the end was known here, so this is what it left, whatever the two clocks say.
+            rememberChanges(folder, client.gitChanges(folder), maxOf(askedAt, endedAt))
+        } catch (_: HostRpcException) {
+            // No repository, or none it can read.
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            return
+        }
+        changesReadFor.add(result)
     }
 
     private val _state = MutableStateFlow(

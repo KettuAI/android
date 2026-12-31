@@ -42,6 +42,8 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
@@ -58,7 +60,10 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import sh.kettu.android.app.AppRoute
 import sh.kettu.android.app.HostModel
@@ -99,6 +104,7 @@ import sh.kettu.kit.model.RunFocus
 import sh.kettu.kit.model.SessionStatus
 import sh.kettu.kit.model.SessionSummary
 import sh.kettu.kit.model.StepLook
+import sh.kettu.kit.model.StepPress
 import sh.kettu.kit.model.StepState
 import sh.kettu.kit.model.TaskDeliveryEntry
 import sh.kettu.kit.model.TaskNeed
@@ -115,7 +121,10 @@ import sh.kettu.kit.model.doneStepCount
 import sh.kettu.kit.model.foldedEnds
 import sh.kettu.kit.model.isOver
 import sh.kettu.kit.model.runFocus
+import sh.kettu.kit.model.stepAsksInSession
 import sh.kettu.kit.model.stepLook
+import sh.kettu.kit.model.stepPress
+import sh.kettu.kit.model.stepQuestion
 import sh.kettu.kit.model.stepTook
 import sh.kettu.kit.model.stepsCutShort
 import sh.kettu.kit.model.stepsTook
@@ -192,9 +201,12 @@ private fun StartedElsewhereCard(
 }
 
 /** What waits for the user in a step, and what the button beside it does. */
-private data class StepHelp(val text: String, val press: Press, val asks: Boolean) {
-    enum class Press { ANSWER, OPEN, RETRY }
-}
+private data class StepHelp(
+    val text: String,
+    val press: StepPress,
+    /** It asks something, if only in its session. */
+    val asks: Boolean = false,
+)
 
 @Composable
 private fun RunCardBody(
@@ -251,7 +263,7 @@ private fun RunCardBody(
     val locale = workflowLocale()
     val workflow = view?.takeIf { it.id == taskId }?.workflow ?: suggestion?.workflow
     fun nameOf(step: TaskStepSummary): String = runStepName(workflow, step, locale)
-    fun openTask() = home.onNavigate(AppRoute.Task(TaskRef(host.id, taskId)))
+    fun openTask(stepId: String? = null) = home.onNavigate(AppRoute.Task(TaskRef(host.id, taskId), stepId))
     fun openStep(step: TaskStepSummary) {
         val sid = step.sessionId?.takeIf { it.isNotBlank() }
         val remote = step.hostId?.takeIf { it.isNotBlank() && it != host.id }
@@ -295,17 +307,18 @@ private fun RunCardBody(
         if (answer?.stepId == step.id) return
         WorkflowCardButton(
             text = when {
-                help.press == StepHelp.Press.RETRY -> KettuStrings.t("Retry")
+                help.press == StepPress.RETRY -> KettuStrings.t("Retry")
                 help.asks -> KettuStrings.t("Answer (workflow step)")
                 else -> KettuStrings.t("Open step")
             },
             look = WorkflowButtonLook.PRIMARY,
-            enabled = help.press == StepHelp.Press.OPEN || (online && !busy),
+            enabled = help.press == StepPress.SESSION || help.press == StepPress.PAGE || (online && !busy),
             onClick = {
                 when (help.press) {
-                    StepHelp.Press.RETRY -> goOn(step)
-                    StepHelp.Press.OPEN -> openStep(step)
-                    StepHelp.Press.ANSWER -> {
+                    StepPress.RETRY -> goOn(step)
+                    StepPress.SESSION -> openStep(step)
+                    StepPress.PAGE -> openTask(step.id)
+                    StepPress.ANSWER -> {
                         if (shut) home.folds.set(foldKey, false)
                         answer = OpenAnswer(step.id, askedBy(step, help), sent = false)
                     }
@@ -404,12 +417,18 @@ private fun RunCardBody(
         }
 
         WorkflowFold(open = !shut) {
-            Column(modifier = Modifier.fillMaxWidth()) {
+            var onScreen by remember { mutableStateOf(false) }
+            Column(
+                modifier = Modifier.fillMaxWidth().onGloballyPositioned { at ->
+                    val shows = at.boundsInWindow().let { it.width > 0f && it.height > 0f }
+                    if (onScreen != shows) onScreen = shows
+                },
+            ) {
                 WorkflowCardDivider()
                 if (!over || (above && place.end != null)) {
                     Steps()
                 } else {
-                    val changes = rememberRunChanges(home, task, end, place)
+                    val changes = rememberRunChanges(home, task, end, place, onScreen, online)
                     RunResult(
                         home = home,
                         status = status,
@@ -591,7 +610,7 @@ private fun BriefLine(
     val first = focus.steps.first()
     val doing = if (focus.look == StepLook.RUN && focus.steps.size == 1) doingText(host, first) else ""
     val text = when (focus.look) {
-        StepLook.ASK -> if (help?.press == StepHelp.Press.ANSWER) {
+        StepLook.ASK -> if (help?.press == StepPress.ANSWER) {
             KettuStrings.tf("“%@” asks: %@", nameOf(first), help.text)
         } else {
             line
@@ -619,43 +638,28 @@ private data class OpenAnswer(val stepId: String, val asked: String, val sent: B
 
 /** Tells a question from the next one of its step: by its round and its words. */
 private fun askedBy(step: TaskStepSummary, help: StepHelp?): String =
-    if (help?.press == StepHelp.Press.ANSWER) "${step.rounds} ${help.text}" else ""
+    if (help?.press == StepPress.ANSWER) "${step.rounds} ${help.text}" else ""
 
 private fun stepHelp(step: TaskStepSummary, look: StepLook, view: TaskView?): StepHelp {
     val need = view?.needs?.firstOrNull { it.stepIdOrNull == step.id }
+    val press = stepPress(step, view)
     if (look == StepLook.BAD) {
         val why = when (need) {
             is TaskNeed.Stuck -> stuckReasonText(need.reason, need.detail)
             is TaskNeed.EndMerge -> need.error
             else -> null
         }
-        return StepHelp(why?.takeIf { it.isNotBlank() } ?: KettuStrings.t("Stuck"), StepHelp.Press.RETRY, asks = false)
+        return StepHelp(why?.takeIf { it.isNotBlank() } ?: KettuStrings.t("Stuck"), press)
     }
-    val question = step.question?.takeIf { it.isNotBlank() } ?: (need as? TaskNeed.Asking)?.question?.takeIf { it.isNotBlank() }
-    if (question != null) {
-        val press = if (step.sessionId.isNullOrBlank()) StepHelp.Press.OPEN else StepHelp.Press.ANSWER
-        return StepHelp(question, press, asks = true)
-    }
-    return when (need) {
-        is TaskNeed.Blocked -> StepHelp(blockedReasonText(need.reason), StepHelp.Press.RETRY, asks = false)
-        is TaskNeed.Person -> StepHelp(KettuStrings.t("Your turn"), StepHelp.Press.OPEN, asks = false)
-        is TaskNeed.Review -> StepHelp(KettuStrings.t("Your review"), StepHelp.Press.OPEN, asks = false)
-        is TaskNeed.Asking -> StepHelp(KettuStrings.t("Needs your answer"), StepHelp.Press.OPEN, asks = true)
-        else -> StepHelp(KettuStrings.t("Needs you"), StepHelp.Press.OPEN, asks = false)
+    stepQuestion(step, view)?.let { return StepHelp(it, press, asks = true) }
+    return when {
+        need is TaskNeed.Blocked -> StepHelp(blockedReasonText(need.reason), press)
+        need is TaskNeed.Person -> StepHelp(KettuStrings.t("Your turn"), press)
+        need is TaskNeed.Review -> StepHelp(KettuStrings.t("Your review"), press)
+        stepAsksInSession(step, view) -> StepHelp(KettuStrings.t("Needs your answer"), press, asks = true)
+        else -> StepHelp(KettuStrings.t("Needs you"), press)
     }
 }
-
-private val TaskNeed.stepIdOrNull: String?
-    get() = when (this) {
-        is TaskNeed.Person -> stepId
-        is TaskNeed.Review -> stepId
-        is TaskNeed.Asking -> stepId
-        is TaskNeed.Blocked -> stepId
-        is TaskNeed.Stuck -> stepId
-        is TaskNeed.EndMerge -> stepId
-        is TaskNeed.CircuitBreaker -> stepId
-        TaskNeed.Unknown -> null
-    }
 
 /** What a step at work is on now. Only the text that calls this follows its session. */
 @Composable
@@ -1281,6 +1285,9 @@ private fun rememberRunChanges(
     task: TaskSummary?,
     end: TaskDeliveryEntry?,
     place: WorkflowPlace,
+    /** Its files are read once when no list from after the end is known, while the result is in view. */
+    onScreen: Boolean,
+    online: Boolean,
 ): RunChanges {
     // In a worktree of its own what changed is the workflow's own work, and its steps' sessions show it.
     val own = task?.worktreePath?.takeIf { it.isNotBlank() && it != home.projectFolder }
@@ -1289,8 +1296,16 @@ private fun rememberRunChanges(
     val known by home.host.knownChanges.collectSliceAsState(folder) { it[folder] }
     val endedAt = task?.endedAt
     // Files of the conversation's folder may be from later work once the user went on in it, and a
-    // list read before the end misses the last of them. None is asked for only to show it here.
-    val fresh = known?.takeIf { (own != null || !place.past) && endedAt != null && it.readAt >= endedAt }
+    // list read before the end misses the last of them.
+    val tells = endedAt != null && folder.isNotBlank() && (own != null || !place.past)
+    val fresh = known?.takeIf { tells && it.readAt >= endedAt!! }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val wanted = tells && fresh == null && onScreen && online
+    LaunchedEffect(home.host, wanted, folder, endedAt) {
+        if (!wanted) return@LaunchedEffect
+        lifecycle.currentStateFlow.first { it.isAtLeast(Lifecycle.State.RESUMED) }
+        home.host.readChangesOnce(task!!.id, folder, endedAt!!)
+    }
     return remember(home, fresh, folder, stepSession, end?.id) {
         RunChanges(
             files = fresh?.files.orEmpty(),

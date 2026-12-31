@@ -519,6 +519,7 @@ private fun groupTimelineRange(
                 cards.add(SessionTimelineItem.WorkflowCard(card.suggestion, card.place, callId = entry.id))
                 continue
             }
+            if (entry.id in placed.drafts) continue
         }
         if (isCollapsibleWorkStep(entry)) {
             buffer.add(entry)

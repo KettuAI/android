@@ -121,8 +121,7 @@ import sh.kettu.kit.model.TaskStatus
 import sh.kettu.kit.model.TaskSummary
 import sh.kettu.kit.model.TaskView
 import sh.kettu.kit.model.ThreadRequest
-import sh.kettu.kit.model.countedSteps
-import sh.kettu.kit.model.doneStepCount
+import sh.kettu.kit.model.stepPlace
 import sh.kettu.kit.model.formatWorkflowQuestionPreview
 import sh.kettu.kit.model.resolveActiveWorkflowStepName
 import kotlin.math.max
@@ -1622,12 +1621,8 @@ internal fun taskNeedSummaryLine(
 private fun formatRequestMeta(entry: WaitingRequestEntry, nowMs: Long): String {
     val ago = formatCompactRelativeMs(entry.askedAt.toLong(), nowMs)
     val item = entry.needItem
-    if (item.kind is NeedItem.Kind.Task) {
-        val total = item.kind.task.countedSteps.size
-        val done = item.kind.task.doneStepCount
-        if (total > 0) return "$done/$total · $ago"
-    }
-    return ago
+    val place = (item.kind as? NeedItem.Kind.Task)?.task?.stepPlace ?: return ago
+    return "${place.at}/${place.total} · $ago"
 }
 
 internal fun formatCompactRelativeMs(epochMs: Long, nowMs: Long = System.currentTimeMillis()): String {

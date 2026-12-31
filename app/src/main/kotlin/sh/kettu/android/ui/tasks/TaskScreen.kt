@@ -210,8 +210,6 @@ import sh.kettu.kit.model.Workflow
 import sh.kettu.kit.model.WorkflowHostCapabilities
 import sh.kettu.kit.model.WorkflowStep
 import sh.kettu.kit.model.canSkipTaskStep
-import sh.kettu.kit.model.countedSteps
-import sh.kettu.kit.model.doneStepCount
 import sh.kettu.kit.model.menuAgents
 import sh.kettu.kit.model.resolveActiveWorkflowStepName
 import java.text.SimpleDateFormat
@@ -225,6 +223,7 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
 import sh.kettu.kit.model.skippedStepIds
+import sh.kettu.kit.model.stepPlace
 import sh.kettu.kit.model.stepToSkip
 import sh.kettu.kit.model.stoppedByBringBack
 import sh.kettu.kit.model.workflowToDraw
@@ -247,6 +246,8 @@ fun TaskScreen(
     taskRef: TaskRef,
     onBack: () -> Unit,
     onNavigate: (AppRoute) -> Unit,
+    /** The step the page was opened for, whose waiting item shows first. */
+    openedAtStep: String? = null,
 ) {
     val langVersion = LocalLanguageVersion.current
     val colors = Palette.colors
@@ -275,10 +276,12 @@ fun TaskScreen(
             firstVisibleItemScrollOffset = savedScroll?.firstVisibleItemScrollOffset ?: 0,
         )
     }
-    var initialTimelineScrollApplied by remember(taskRef) {
+    // Once: coming back to the page keeps the place the user left it at.
+    var openingAtStep by rememberSaveable(taskRef.hostId, taskRef.taskId, openedAtStep) { mutableStateOf(openedAtStep) }
+    var initialTimelineScrollApplied by remember(taskRef, openedAtStep) {
         mutableStateOf(
-            restoredUiState?.initialTimelineScrollApplied == true ||
-                restoredUiState?.timelineScroll != null,
+            openingAtStep == null &&
+                (restoredUiState?.initialTimelineScrollApplied == true || restoredUiState?.timelineScroll != null),
         )
     }
     var dockExpandedOnChart by remember(taskRef) { mutableStateOf(false) }
@@ -324,9 +327,21 @@ fun TaskScreen(
         loading = false
     }
 
+    /** Brings up what waits for the user in the step the page was opened for. */
+    fun showOpenedStep() {
+        val need = taskView?.let(::activeTaskNeeds)?.firstOrNull { it.stepIdOrNull != null && it.stepIdOrNull == openingAtStep }
+            ?: return
+        dockNeedKey = taskNeedKey(need)
+        dockExpandedOnChart = true
+        openingAtStep = null
+    }
+
     // 首次载入并清未读
-    LaunchedEffect(host.id, taskRef.taskId) {
+    LaunchedEffect(host.id, taskRef.taskId, openedAtStep) {
+        showOpenedStep()
         reload(silent = taskView != null)
+        showOpenedStep()
+        openingAtStep = null
         val current = taskView
         if (current != null && current.summary.unread) {
             runCatching {
@@ -654,6 +669,7 @@ fun TaskScreen(
                         nowMs = phoneNowMs.toDouble(),
                         listState = timelineListState,
                         initialScrollApplied = initialTimelineScrollApplied,
+                        openedAtStep = openedAtStep,
                         onInitialScrollApplied = { index, offset ->
                             initialTimelineScrollApplied = true
                             if (!removed && !taskDeleted) {
@@ -1657,9 +1673,7 @@ private fun TaskTopBar(
     val workflowTitle = view?.workflow?.text(localeKey)?.first ?: summary?.workflowName.orEmpty()
     val subtitle = buildList {
         if (workflowTitle.isNotBlank()) add(workflowTitle)
-        if (summary != null && summary.steps.isNotEmpty()) {
-            add("${summary.doneStepCount}/${summary.countedSteps.size}")
-        }
+        summary?.stepPlace?.let { add("${it.at}/${it.total}") }
         summary?.branch?.takeIf { it.isNotBlank() }?.let { add(it) }
     }.joinToString(" · ")
 
@@ -1857,6 +1871,7 @@ private fun TaskTimelineContent(
     nowMs: Double,
     listState: LazyListState,
     initialScrollApplied: Boolean,
+    openedAtStep: String?,
     onInitialScrollApplied: (index: Int, offset: Int) -> Unit,
     onScrollPositionChanged: (index: Int, offset: Int) -> Unit,
     localeKey: String,
@@ -1903,9 +1918,9 @@ private fun TaskTimelineContent(
 
     // First-entry auto-scroll: runs at most once per task when no scroll position was remembered,
     // and never overrides manual scrolling or background TaskChanged refreshes.
-    LaunchedEffect(taskRef, listState) {
+    LaunchedEffect(taskRef, listState, openedAtStep) {
         if (currentInitialScrollApplied) return@LaunchedEffect
-        val target = resolveInitialTimelineScrollTarget(currentViewForInit)
+        val target = resolveInitialTimelineScrollTarget(currentViewForInit, openedAtStep)
         when (target) {
             TimelineInitialScrollTarget.Top -> Unit
             is TimelineInitialScrollTarget.Item -> {

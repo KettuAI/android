@@ -258,6 +258,9 @@ import sh.kettu.kit.model.SideChatEntry
 import sh.kettu.kit.model.SideChatView
 import sh.kettu.kit.model.SshAccessOutcome
 import sh.kettu.kit.model.SshExecPhase
+import sh.kettu.kit.model.isOver
+import sh.kettu.kit.model.StepLook
+import sh.kettu.kit.model.StepPress
 import sh.kettu.kit.model.StepState
 import sh.kettu.kit.model.TaskStatus
 import sh.kettu.kit.model.TaskSummary
@@ -282,6 +285,8 @@ import sh.kettu.kit.model.knownPromptCacheExpiry
 import sh.kettu.kit.model.lastUserEntryId
 import sh.kettu.kit.model.plainText
 import sh.kettu.kit.model.sessionTitle
+import sh.kettu.kit.model.stepLook
+import sh.kettu.kit.model.stepPress
 import sh.kettu.kit.model.stepToSkip
 import sh.kettu.kit.model.stepsSinceSkip
 import sh.kettu.kit.model.visibleUserText
@@ -543,6 +548,12 @@ fun SessionScreen(
         }
     }
 
+    /** Whether [step] waits on something its session does not show, so it is dealt with on the task's page. */
+    fun waitsOnTaskPage(task: TaskSummary, step: TaskStepSummary): Boolean {
+        val view = owningTaskView?.takeIf { it.id == task.id } ?: return false
+        return stepLook(step, over = task.status.isOver) == StepLook.ASK && stepPress(step, view) == StepPress.PAGE
+    }
+
     fun openWorkflowActiveStepOrTask(task: TaskSummary) {
         val activeStep = task.heldStep
             ?: task.steps.firstOrNull { it.state == StepState.RUNNING || it.state == StepState.NEEDS_YOU || it.state == StepState.ERROR }
@@ -550,7 +561,9 @@ fun SessionScreen(
         val targetSid = activeStep?.sessionId?.takeIf { it.isNotBlank() }
         val remoteHostId = activeStep?.hostId?.takeIf { it.isNotBlank() }
         val canOpenStep = targetSid != null && (remoteHostId == null || app.hostById(remoteHostId) != null)
-        if (canOpenStep && task.status == TaskStatus.RUNNING) {
+        if (activeStep != null && waitsOnTaskPage(task, activeStep)) {
+            onNavigate(AppRoute.Task(TaskRef(host.id, task.id), activeStep.id))
+        } else if (canOpenStep && task.status == TaskStatus.RUNNING) {
             onNavigate(AppRoute.Session(SessionRef(remoteHostId ?: host.id, targetSid!!)))
         } else {
             onNavigate(AppRoute.Task(TaskRef(host.id, task.id)))
@@ -626,10 +639,11 @@ fun SessionScreen(
     fun openWorkflowStep(task: TaskSummary, step: TaskStepSummary?) {
         val sid = step?.sessionId?.takeIf { it.isNotBlank() }
         val remote = step?.hostId?.takeIf { it.isNotBlank() && it != host.id }
-        if (sid != null && (remote == null || app.hostById(remote) != null)) {
+        val onPage = step != null && waitsOnTaskPage(task, step)
+        if (!onPage && sid != null && (remote == null || app.hostById(remote) != null)) {
             onNavigate(AppRoute.Session(SessionRef(remote ?: host.id, sid)))
         } else {
-            onNavigate(AppRoute.Task(TaskRef(host.id, task.id)))
+            onNavigate(AppRoute.Task(TaskRef(host.id, task.id), step?.id?.takeIf { onPage }))
         }
     }
 
@@ -4227,6 +4241,37 @@ private fun SessionTitleMenuSheet(
             if (onOpenWorkflow != null) {
                 MenuSheetRow(KettuIcon.Flowchart, KettuStrings.t("Open workflow"), onClick = onOpenWorkflow)
             }
+            // While a workflow runs, the ways to be done with it come first: they are looked for in a hurry.
+            leaveOut?.skip?.let { skip ->
+                MenuSheetRow(
+                    icon = KettuIcon.SkipAhead,
+                    label = skip.label,
+                    detail = skip.hint,
+                    enabled = isOnline,
+                    onClick = { onSkipWorkflowStep(skip) },
+                )
+            }
+            if (leaveOut?.finishes == true) {
+                MenuSheetRow(
+                    icon = KettuIcon.Flag,
+                    label = KettuStrings.t("Good as it is"),
+                    detail = KettuStrings.t("Leave out the rest and count it as done"),
+                    enabled = isOnline,
+                    onClick = onFinishWorkflowEarly,
+                )
+            }
+            if (onStopWorkflow != null) {
+                MenuSheetRow(
+                    icon = KettuIcon.StopCircle,
+                    label = KettuStrings.t("Stop workflow…"),
+                    tint = colors.dangerStrong,
+                    enabled = isOnline,
+                    onClick = onStopWorkflow,
+                )
+            }
+            if (leaveOut?.skip != null || leaveOut?.finishes == true || onStopWorkflow != null) {
+                HorizontalDivider(color = colors.lineSubtle, thickness = 0.5.dp, modifier = Modifier.padding(vertical = 4.dp))
+            }
             if (hasOutline) {
                 MenuSheetRow(KettuIcon.Outline, KettuStrings.t("Outline"), onClick = onOutline)
             }
@@ -4337,33 +4382,6 @@ private fun SessionTitleMenuSheet(
                     label = KettuStrings.t("Restart this step"),
                     enabled = isOnline,
                     onClick = onRestartWorkflowStep,
-                )
-            }
-            leaveOut?.skip?.let { skip ->
-                MenuSheetRow(
-                    icon = KettuIcon.SkipAhead,
-                    label = skip.label,
-                    detail = skip.hint,
-                    enabled = isOnline,
-                    onClick = { onSkipWorkflowStep(skip) },
-                )
-            }
-            if (leaveOut?.finishes == true) {
-                MenuSheetRow(
-                    icon = KettuIcon.Flag,
-                    label = KettuStrings.t("Good as it is"),
-                    detail = KettuStrings.t("Leave out the rest and count it as done"),
-                    enabled = isOnline,
-                    onClick = onFinishWorkflowEarly,
-                )
-            }
-            if (onStopWorkflow != null) {
-                MenuSheetRow(
-                    icon = KettuIcon.StopCircle,
-                    label = KettuStrings.t("Stop workflow…"),
-                    tint = colors.dangerStrong,
-                    enabled = isOnline,
-                    onClick = onStopWorkflow,
                 )
             }
             MenuSheetRow(

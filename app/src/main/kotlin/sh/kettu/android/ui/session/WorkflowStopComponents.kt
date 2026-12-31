@@ -58,8 +58,7 @@ import sh.kettu.android.ui.home.toSegmentStates
 import sh.kettu.kit.model.TaskSummary
 import sh.kettu.kit.model.WorkflowStepTrayKind
 import sh.kettu.kit.model.WorkflowStepTrayState
-import sh.kettu.kit.model.countedSteps
-import sh.kettu.kit.model.doneStepCount
+import sh.kettu.kit.model.stepPlace
 
 /**
  * Pops back to an originating session on the current tab stack (or replaces the top route with it)
@@ -510,7 +509,7 @@ private fun HeldBarTwoRowButton(
 /**
  * Floating translucent progress capsule overlaid under the session top bar:
  * - In a step session: `[ring] <task title> › [agentMark] <step name>`
- * - In the originating conversation while running: `[ring] <task title> · <done>/<total> ›`
+ * - In the originating conversation while running: `[ring] <task title> · <step it is on>/<total> ›`
  *   (omitted once the workflow stops).
  */
 @Composable
@@ -524,12 +523,11 @@ internal fun FloatingWorkflowCrumbPill(
 ) {
     val colors = Palette.colors
     val taskTitle = task.title.ifBlank { task.workflowName }
-    val done = task.doneStepCount
-    val total = task.countedSteps.size
+    val place = task.stepPlace
     val a11yLabel = if (isStepSession && !stepName.isNullOrBlank()) {
         "$taskTitle · $stepName"
-    } else if (total > 0) {
-        "$taskTitle · $done/$total"
+    } else if (place != null) {
+        "$taskTitle · ${place.at}/${place.total}"
     } else {
         taskTitle
     }
@@ -599,14 +597,14 @@ internal fun FloatingWorkflowCrumbPill(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
                 )
-                if (total > 0) {
+                if (place != null) {
                     Text(
                         text = "·",
                         style = KettuType.tag,
                         color = colors.faint,
                     )
                     Text(
-                        text = "$done/$total",
+                        text = "${place.at}/${place.total}",
                         style = KettuType.tag.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Medium).tabular,
                         color = colors.ink2,
                         maxLines = 1,
