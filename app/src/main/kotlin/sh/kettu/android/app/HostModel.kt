@@ -211,6 +211,7 @@ import sh.kettu.kit.model.HostCache
 import sh.kettu.kit.model.HostDetails
 import sh.kettu.kit.model.HostDiagnosticsStatus
 import sh.kettu.kit.model.HostEventMessage
+import sh.kettu.kit.model.HostFolderPath
 import sh.kettu.kit.model.HostLoad
 import sh.kettu.kit.model.HostLoadProtocol
 import sh.kettu.kit.model.HostSettings
@@ -555,17 +556,28 @@ data class HostUiState(
      * Count of non-archived sessions waiting for user permission on this host, optionally
      * scoped to a single project or to No project (scratch) sessions.
      */
-    fun cachedPermissionCount(inProject: String? = null, noProjectOnly: Boolean = false): Int =
-        sessions.count { s ->
+    fun cachedPermissionCount(inProject: String? = null, noProjectOnly: Boolean = false): Int {
+        val ownedKeys = if (!noProjectOnly && inProject != null) {
+            HostFolderPath.projectOwnedPathKeys(inProject, projects)
+        } else {
+            emptySet()
+        }
+        return sessions.count { s ->
             s.prepared == null &&
                 !isSessionArchived(s.id) &&
                 (s.permissionCount > 0 || s.attention == SessionAttention.PERMISSION) &&
                 when {
                     noProjectOnly -> s.scratch
-                    inProject != null -> !s.scratch && s.projectPath == inProject
+                    inProject != null -> !s.scratch && HostFolderPath.sessionMatchesProjectScope(
+                        projectPath = s.projectPath,
+                        projectOwner = s.projectOwner,
+                        rawTargetPath = inProject,
+                        ownedKeys = ownedKeys,
+                    )
                     else -> true
                 }
         }
+    }
     /** 主机最近一次上报的更新状态。 */
     val updateStatus: HostUpdateStatus?
         get() = updateTracker.status

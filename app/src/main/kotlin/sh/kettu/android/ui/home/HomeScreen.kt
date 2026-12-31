@@ -3143,14 +3143,14 @@ private fun LazyListScope.homeDrilldownProjectItems(
         unpinnedKeys = emptyList()
         combined = LazyListKeyUtils.deduplicateByKey(items) { it.id }
     } else {
-        val noProjects = items.filter { it.project == null }
-        val pinnedBase = items.filter { it.project != null && it.isPinned }
-        val unpinnedBase = items.filter { it.project != null && !it.isPinned }
-        val orderedPinned = reorderState.orderedForGroup(pinnedGroupKey, pinnedBase) { it.id }
-        val orderedUnpinned = reorderState.orderedForGroup(unpinnedGroupKey, unpinnedBase) { it.id }
+        val buckets = partitionHomeProjectDragBuckets(items, allowOfflineDrag)
+        val orderedPinned = reorderState.orderedForGroup(pinnedGroupKey, buckets.pinnedReorderable) { it.id }
+        val orderedUnpinned = reorderState.orderedForGroup(unpinnedGroupKey, buckets.unpinnedReorderable) { it.id }
         pinnedKeys = orderedPinned.map { it.id }
         unpinnedKeys = orderedUnpinned.map { it.id }
-        combined = LazyListKeyUtils.deduplicateByKey(noProjects + orderedPinned + orderedUnpinned) { it.id }
+        combined = LazyListKeyUtils.deduplicateByKey(
+            buckets.noProjects + orderedPinned + buckets.pinnedFixed + orderedUnpinned + buckets.unpinnedFixed,
+        ) { it.id }
     }
 
     items(
@@ -3173,7 +3173,7 @@ private fun LazyListScope.homeDrilldownProjectItems(
             item = item,
             itemKey = item.id,
             groupKey = bucketKey,
-            groupItemKeys = bucketKeys,
+            groupItemKeys = if (canDragRow) bucketKeys else emptyList(),
             dragEnabled = canDragRow,
             reorderState = reorderState,
             onCommitReorder = { fromIdx, toIdx, initialIds, finalIds ->

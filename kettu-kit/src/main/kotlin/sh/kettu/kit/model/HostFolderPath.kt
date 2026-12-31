@@ -261,4 +261,80 @@ object HostFolderPath {
         }
         return if (platform == HostFolderPlatform.WINDOWS) trimmed.lowercase(Locale.ROOT) else trimmed
     }
+
+    /**
+     * Normalizes a POSIX or Windows project path for cross-field matching (`project.path`,
+     * `project.folders`, `project.repositories`, `session.projectPath`, and `session.projectOwner`).
+     */
+    fun normalizeProjectPathKey(path: String): String {
+        val trimmed = path.trim()
+        if (trimmed.isEmpty()) return ""
+        val isWindows = (trimmed.length >= 2 && trimmed[1] == ':' && trimmed[0].isLetter()) ||
+            trimmed.startsWith("\\\\") ||
+            ('\\' in trimmed && !trimmed.startsWith("/"))
+        if (isWindows) {
+            val unified = trimmed.replace('\\', '/')
+            val collapsed = unified.trimEnd('/')
+            val base = when {
+                collapsed.length == 2 && collapsed[1] == ':' -> "$collapsed/"
+                collapsed.isEmpty() -> "/"
+                else -> collapsed
+            }
+            return base.lowercase(Locale.ROOT)
+        }
+        val collapsed = trimmed.trimEnd('/')
+        return collapsed.ifEmpty { "/" }
+    }
+
+    /** Returns normalized keys for [project]'s primary path, secondary folders, and repositories. */
+    fun projectOwnedPathKeys(project: Project): Set<String> {
+        val keys = HashSet<String>()
+        normalizeProjectPathKey(project.path).takeIf { it.isNotEmpty() }?.let(keys::add)
+        for (folder in project.folders.orEmpty()) {
+            normalizeProjectPathKey(folder).takeIf { it.isNotEmpty() }?.let(keys::add)
+        }
+        for (repo in project.repositories.orEmpty()) {
+            normalizeProjectPathKey(repo.path).takeIf { it.isNotEmpty() }?.let(keys::add)
+        }
+        return keys
+    }
+
+    /**
+     * Returns normalized keys owned by the project matching [targetPath] in [projects], or just
+     * the normalized key of [targetPath] when no registered project matches.
+     */
+    fun projectOwnedPathKeys(targetPath: String, projects: List<Project>): Set<String> {
+        val keys = HashSet<String>()
+        val targetKey = normalizeProjectPathKey(targetPath)
+        if (targetKey.isNotEmpty()) keys.add(targetKey)
+        if (targetKey.isEmpty() || projects.isEmpty()) return keys
+
+        val matched = projects.firstOrNull { normalizeProjectPathKey(it.path) == targetKey }
+            ?: projects.firstOrNull { p ->
+                p.folders.orEmpty().any { normalizeProjectPathKey(it) == targetKey } ||
+                    p.repositories.orEmpty().any { normalizeProjectPathKey(it.path) == targetKey }
+            }
+            ?: return keys
+
+        keys.addAll(projectOwnedPathKeys(matched))
+        return keys
+    }
+
+    /**
+     * Returns whether a session at [projectPath] (with optional [projectOwner]) belongs to the
+     * target project scope represented by [rawTargetPath] and [ownedKeys].
+     */
+    fun sessionMatchesProjectScope(
+        projectPath: String,
+        projectOwner: String?,
+        rawTargetPath: String,
+        ownedKeys: Set<String>,
+    ): Boolean {
+        if (projectPath == rawTargetPath) return true
+        if (ownedKeys.isEmpty()) return false
+        val sessionKey = normalizeProjectPathKey(projectPath)
+        if (sessionKey.isNotEmpty() && sessionKey in ownedKeys) return true
+        val ownerKey = projectOwner?.let(::normalizeProjectPathKey).orEmpty()
+        return ownerKey.isNotEmpty() && ownerKey in ownedKeys
+    }
 }

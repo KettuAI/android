@@ -168,14 +168,14 @@ internal fun LazyListScope.homeTreeProjectItems(
         unpinnedKeys = emptyList()
         combined = LazyListKeyUtils.deduplicateByKey(items) { it.id }
     } else {
-        val noProjects = items.filter { it.project == null }
-        val pinnedBase = items.filter { it.project != null && it.isPinned }
-        val unpinnedBase = items.filter { it.project != null && !it.isPinned }
-        val orderedPinned = reorderState.orderedForGroup(pinnedGroupKey, pinnedBase) { "tree_hdr_${it.id}" }
-        val orderedUnpinned = reorderState.orderedForGroup(unpinnedGroupKey, unpinnedBase) { "tree_hdr_${it.id}" }
+        val buckets = partitionHomeProjectDragBuckets(items, allowOfflineDrag)
+        val orderedPinned = reorderState.orderedForGroup(pinnedGroupKey, buckets.pinnedReorderable) { "tree_hdr_${it.id}" }
+        val orderedUnpinned = reorderState.orderedForGroup(unpinnedGroupKey, buckets.unpinnedReorderable) { "tree_hdr_${it.id}" }
         pinnedKeys = orderedPinned.map { "tree_hdr_${it.id}" }
         unpinnedKeys = orderedUnpinned.map { "tree_hdr_${it.id}" }
-        combined = LazyListKeyUtils.deduplicateByKey(noProjects + orderedPinned + orderedUnpinned) { it.id }
+        combined = LazyListKeyUtils.deduplicateByKey(
+            buckets.noProjects + orderedPinned + buckets.pinnedFixed + orderedUnpinned + buckets.unpinnedFixed,
+        ) { it.id }
     }
 
     for (item in combined) {
@@ -205,7 +205,7 @@ internal fun LazyListScope.homeTreeProjectItems(
                 item = item,
                 itemKey = headerKey,
                 groupKey = bucketKey,
-                groupItemKeys = bucketKeys,
+                groupItemKeys = if (canDragRow) bucketKeys else emptyList(),
                 dragEnabled = canDragRow,
                 reorderState = reorderState,
                 onCommitReorder = { fromIdx, toIdx, initialKeys, finalKeys ->
@@ -289,7 +289,8 @@ internal fun LazyListScope.homeTreeProjectItems(
             ) {
                 HomeTreeProjectFooterRow(
                     totalCount = orderedNodes.size,
-                    canNewSession = online && item.project?.missing != true,
+                    showNewSession = item.canStartSession,
+                    canNewSession = online && item.canStartSession && item.project?.missing != true,
                     offline = offline,
                     onNewSession = { onNewSession(item) },
                     onOpenProject = { onOpenProject(item) },
@@ -1258,6 +1259,7 @@ internal fun HomeTreeProjectFooterRow(
     onNewSession: () -> Unit,
     onOpenProject: () -> Unit,
     modifier: Modifier = Modifier,
+    showNewSession: Boolean = true,
 ) {
     val colors = Palette.colors
     val trailingLabel = if (totalCount > HOME_TREE_ROWS_SHOWN) {
@@ -1275,32 +1277,34 @@ internal fun HomeTreeProjectFooterRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Row(
-            modifier = Modifier
-                .clip(RoundedCornerShape(6.dp))
-                .clickable(enabled = canNewSession, onClick = onNewSession)
-                .alpha(if (canNewSession) 1f else 0.45f)
-                .padding(vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Box(
-                modifier = Modifier.size(20.dp),
-                contentAlignment = Alignment.Center,
+        if (showNewSession) {
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable(enabled = canNewSession, onClick = onNewSession)
+                    .alpha(if (canNewSession) 1f else 0.45f)
+                    .padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                KettuIconView(
-                    icon = KettuIcon.Plus,
-                    size = 15.dp,
-                    tint = colors.faint,
+                Box(
+                    modifier = Modifier.size(20.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    KettuIconView(
+                        icon = KettuIcon.Plus,
+                        size = 15.dp,
+                        tint = colors.faint,
+                    )
+                }
+                Text(
+                    text = KettuStrings.t("New session"),
+                    style = KettuType.facts.copy(fontSize = 13.5.sp),
+                    color = colors.ink3,
+                    maxLines = 1,
+                    softWrap = false,
                 )
             }
-            Text(
-                text = KettuStrings.t("New session"),
-                style = KettuType.facts.copy(fontSize = 13.5.sp),
-                color = colors.ink3,
-                maxLines = 1,
-                softWrap = false,
-            )
         }
 
         Spacer(modifier = Modifier.weight(1f))

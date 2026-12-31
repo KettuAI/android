@@ -410,23 +410,31 @@ fun ArchivedSessionsRedesignScreen(
                         projectFilter != ArchivedProjectFilter.All
                     ) {
                         val active = projectFilter != ArchivedProjectFilter.All
+                        val activeFacetPath = (projectFilter as? ArchivedProjectFilter.Project)?.let { pf ->
+                            (projectFacets.firstOrNull {
+                                ArchivedSessionsModel.matchesProjectFilter(pf, it.filter, hostState.projects)
+                            }?.filter as? ArchivedProjectFilter.Project)?.path ?: pf.path
+                        }
                         Box {
                             ArchivedFilterChip(
                                 active = active,
-                                label = when (val pf = projectFilter) {
+                                label = when (projectFilter) {
                                     ArchivedProjectFilter.All -> KettuStrings.t("Project")
                                     ArchivedProjectFilter.NoProject -> KettuStrings.t("No project")
-                                    is ArchivedProjectFilter.Project -> hostState.projectName(pf.path)
+                                    is ArchivedProjectFilter.Project -> hostState.projectName(activeFacetPath)
                                 },
                                 leading = {
-                                    when (val pf = projectFilter) {
+                                    when (projectFilter) {
                                         ArchivedProjectFilter.All -> KettuIconView(icon = KettuIcon.Folder, size = 14.dp, tint = colors.ink2)
                                         ArchivedProjectFilter.NoProject -> DashedFolderMark(size = 14.dp, color = colors.primaryInk)
-                                        is ArchivedProjectFilter.Project -> ProjectIconMark(
-                                            icon = hostState.projectIcon(pf.path),
-                                            size = 14.dp,
-                                            isRepository = hostState.project(pf.path)?.isRepository == true,
-                                        )
+                                        is ArchivedProjectFilter.Project -> {
+                                            val displayPath = activeFacetPath.orEmpty()
+                                            ProjectIconMark(
+                                                icon = hostState.projectIcon(displayPath),
+                                                size = 14.dp,
+                                                isRepository = hostState.project(displayPath)?.isRepository == true,
+                                            )
+                                        }
                                     }
                                 },
                                 onClick = { projectMenuOpen = true },
@@ -450,7 +458,11 @@ fun ArchivedSessionsRedesignScreen(
                                 )
                                 HorizontalDivider(thickness = 0.5.dp, color = colors.line)
                                 projectFacets.forEach { facet ->
-                                    val selected = projectFilter == facet.filter
+                                    val selected = ArchivedSessionsModel.matchesProjectFilter(
+                                        active = projectFilter,
+                                        candidate = facet.filter,
+                                        projects = hostState.projects,
+                                    )
                                     DropdownMenuItem(
                                         text = {
                                             Text(

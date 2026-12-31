@@ -1076,8 +1076,203 @@ class HomeProjectsCompletenessTest {
                 projects = emptyList(),
             )
             assertEquals(listOf("a-other"), goneFiltered.map { it.id })
+
+            // Unmatched paths with slash variants and gone projectOwner collapse into one facet
+            // whose count matches ArchivedSessionsModel.filter() 1:1.
+            val goneSlashA = session("g-1", "/work/gone", archivedAt = 1_500.0)
+            val goneSlashB = session("g-2", "/work/gone/", archivedAt = 1_600.0)
+            val goneSubOwner = KettuJson.decodeFromJsonElement<SessionSummary>(
+                buildJsonObject {
+                    put("id", "g-3")
+                    put("agentId", "codex")
+                    put("projectPath", "/work/gone/sub")
+                    put("projectOwner", "/work/gone/")
+                    put("status", "ready")
+                    put("archivedAt", 1_700.0)
+                    put("createdAt", 1_000.0)
+                    put("updatedAt", 1_700.0)
+                },
+            )
+            val goneSessions = listOf(goneSlashB, goneSlashA, goneSubOwner)
+            val goneFacets = ArchivedSessionsModel.projectFacets(
+                sessions = goneSessions,
+                projectName = { it.substringAfterLast('/') },
+                projects = emptyList(),
+            )
+            assertEquals(1, goneFacets.size)
+            assertEquals(ArchivedProjectFilter.Project("/work/gone"), goneFacets.single().filter)
+            assertEquals(3, goneFacets.single().count)
+            val goneFacetFiltered = ArchivedSessionsModel.filter(
+                sessions = goneSessions,
+                project = goneFacets.single().filter,
+                agentId = null,
+                query = "",
+                projectName = { it },
+                agentName = { it ?: "" },
+                projects = emptyList(),
+            )
+            assertEquals(3, goneFacetFiltered.size)
+            assertTrue(
+                ArchivedSessionsModel.matchesProjectFilter(
+                    active = ArchivedProjectFilter.Project("/work/gone/"),
+                    candidate = goneFacets.single().filter,
+                    projects = emptyList(),
+                ),
+            )
+            assertTrue(
+                ArchivedSessionsModel.matchesProjectFilter(
+                    active = ArchivedProjectFilter.Project("""c:/users/dev/sharedlib/"""),
+                    candidate = ArchivedProjectFilter.Project(multiFolder.path),
+                    projects = state.projects,
+                ),
+            )
         } finally {
             h.stop()
         }
+    }
+
+    @Test
+    fun `archived multi-repo project indexes discovered repositories for live fallback rows`() {
+        val h = host("RepoBox", 15)
+        try {
+            val archivedMultiRepo = Project(
+                path = "/work/monorepo",
+                name = "Monorepo",
+                archivedAt = 5_000.0,
+                repositories = listOf(
+                    ProjectRepository(
+                        path = "/work/monorepo/packages/subrepo",
+                        name = "subrepo",
+                        source = "discovered",
+                        git = true,
+                    ),
+                ),
+            )
+            // Live sessions in primary path and inside the discovered repo without projectOwner set
+            // coalesce into a single archived fallback row instead of splitting or dropping one.
+            val liveInPrimary = session("s-primary", "/work/monorepo", updatedAt = 5_500.0)
+            val liveInRepo = session("s-subrepo", "/work/monorepo/packages/subrepo", updatedAt = 6_000.0)
+            val state = HostUiState(
+                id = h.id,
+                name = h.knownHost.name,
+                linkVisual = HostLinkVisual.Online,
+                projects = listOf(archivedMultiRepo),
+                sessions = listOf(liveInPrimary, liveInRepo),
+                loaded = true,
+            )
+
+            val row = HomeProject.rowsForHost(h, state).single()
+            assertEquals("Monorepo", row.project?.name)
+            assertEquals(setOf("s-primary", "s-subrepo"), row.nodes.map { it.session?.id }.toSet())
+            assertTrue(row.isRegisteredProject)
+            assertTrue(row.isArchivedOnHost)
+            assertFalse(row.canStartSession)
+            assertFalse(row.canArchiveRegisteredProject)
+            assertFalse(row.canReorderOnHost)
+        } finally {
+            h.stop()
+        }
+    }
+
+    @Test
+    fun `single-host drag buckets exclude non-reorderable fallback rows`() {
+        val h = host("DragBox", 16)
+        try {
+            val activeOne = Project(path = "/work/active-1", name = "active-1", movable = true)
+            val activeTwo = Project(path = "/work/active-2", name = "active-2", movable = true)
+            val archived = Project(path = "/work/archived", name = "archived", archivedAt = 1_000.0, movable = true)
+            val stateSingleActive = HostUiState(
+                id = h.id,
+                name = h.knownHost.name,
+                linkVisual = HostLinkVisual.Online,
+                projects = listOf(activeOne, archived),
+                sessions = listOf(
+                    session("s-arch", "/work/archived", updatedAt = 2_000.0),
+                    session("s-unreg", "/work/unregistered", updatedAt = 2_100.0),
+                ),
+                loaded = true,
+            )
+            val singleActiveRows = HomeProject.rowsForHost(h, stateSingleActive)
+            val singleHostBuckets = partitionHomeProjectDragBuckets(singleActiveRows, allowOfflineDrag = false)
+            assertEquals(listOf("/work/active-1"), singleHostBuckets.unpinnedReorderable.map { it.project?.path })
+            assertEquals(
+                setOf("/work/archived", "/work/unregistered"),
+                singleHostBuckets.unpinnedFixed.map { it.project?.path }.toSet(),
+            )
+
+            val flatBuckets = partitionHomeProjectDragBuckets(singleActiveRows, allowOfflineDrag = true)
+            assertEquals(3, flatBuckets.unpinnedReorderable.size)
+            assertTrue(flatBuckets.unpinnedFixed.isEmpty())
+
+            val stateTwoActive = stateSingleActive.copy(projects = listOf(activeOne, activeTwo, archived))
+            val twoActiveBuckets = partitionHomeProjectDragBuckets(
+                HomeProject.rowsForHost(h, stateTwoActive),
+                allowOfflineDrag = false,
+            )
+            assertEquals(
+                listOf("/work/active-1", "/work/active-2"),
+                twoActiveBuckets.unpinnedReorderable.map { it.project?.path },
+            )
+            assertEquals(2, twoActiveBuckets.unpinnedFixed.size)
+        } finally {
+            h.stop()
+        }
+    }
+
+    @Test
+    fun `cachedPermissionCount normalizes trailing slash, secondary folders, and Windows case variants`() {
+        fun waitingSession(
+            id: String,
+            projectPath: String,
+            projectOwner: String? = null,
+        ): SessionSummary = KettuJson.decodeFromJsonElement(
+            buildJsonObject {
+                put("id", id)
+                put("agentId", "codex")
+                put("projectPath", projectPath)
+                if (projectOwner != null) put("projectOwner", projectOwner)
+                put("status", "ready")
+                put("permissionCount", 1)
+                put("attention", "permission")
+                put("createdAt", 1_000.0)
+                put("updatedAt", 2_000.0)
+            },
+        )
+
+        val posixProject = Project(
+            path = "/work/app",
+            name = "app",
+            folders = listOf("/work/app", "/work/shared"),
+            repositories = listOf(
+                ProjectRepository(
+                    path = "/work/app/packages/nested",
+                    name = "nested",
+                    source = "discovered",
+                    git = true,
+                ),
+            ),
+        )
+        val winProject = Project(path = """C:\Work\WinApp""", name = "WinApp")
+        val state = HostUiState(
+            id = "h-perm",
+            name = "PermBox",
+            linkVisual = HostLinkVisual.Online,
+            projects = listOf(posixProject, winProject),
+            sessions = listOf(
+                waitingSession("w-slash", "/work/app/"),
+                waitingSession("w-folder", "/work/shared"),
+                waitingSession("w-repo", "/work/app/packages/nested"),
+                waitingSession("w-owner", "/work/detached", projectOwner = "/work/app/"),
+                waitingSession("w-win", """c:/work/winapp/"""),
+                waitingSession("w-other", "/work/other"),
+            ),
+            loaded = true,
+        )
+
+        assertEquals(6, state.cachedPermissionCount())
+        assertEquals(4, state.cachedPermissionCount(inProject = "/work/app"))
+        assertEquals(4, state.cachedPermissionCount(inProject = "/work/app/"))
+        assertEquals(1, state.cachedPermissionCount(inProject = """C:\Work\WinApp"""))
+        assertEquals(1, state.cachedPermissionCount(inProject = "/work/other/"))
     }
 }

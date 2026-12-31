@@ -26,6 +26,7 @@ import sh.kettu.android.ui.common.kettuRaised
 import sh.kettu.kit.model.BotView
 import sh.kettu.kit.model.HOME_TREE_ROWS_SHOWN
 import sh.kettu.kit.model.HomeSortableProject
+import sh.kettu.kit.model.HostFolderPath
 import sh.kettu.kit.model.LastTurn
 import sh.kettu.kit.model.PinScope
 import sh.kettu.kit.model.Project
@@ -400,14 +401,23 @@ internal data class HomeProject(
             }
 
             // Retain metadata for archived projects so live unarchived sessions still resolve their name/icon.
-            val archivedByNormPath = HashMap<String, Project>()
-            for (project in state.projects) {
-                if (project.archivedAt == null) continue
+            // Primary paths take precedence, followed by explicit extra folders, then discovered repos.
+            val archivedProjects = state.projects.filter { it.archivedAt != null }
+            val archivedByNormPath = HashMap<String, Project>(archivedProjects.size * 2)
+            for (project in archivedProjects) {
                 val key = normalizeProjectPathKey(project.path)
                 if (key.isNotEmpty()) archivedByNormPath.putIfAbsent(key, project)
+            }
+            for (project in archivedProjects) {
                 for (folder in project.folders.orEmpty()) {
                     val fKey = normalizeProjectPathKey(folder)
                     if (fKey.isNotEmpty()) archivedByNormPath.putIfAbsent(fKey, project)
+                }
+            }
+            for (project in archivedProjects) {
+                for (repo in project.repositories.orEmpty()) {
+                    val rKey = normalizeProjectPathKey(repo.path)
+                    if (rKey.isNotEmpty()) archivedByNormPath.putIfAbsent(rKey, project)
                 }
             }
 
@@ -425,9 +435,12 @@ internal data class HomeProject(
                 if (ownerPrimaryPath != null) {
                     byPath.getOrPut(ownerPrimaryPath) { mutableListOf() }.add(node)
                 } else {
-                    val preferredRaw = node.projectOwner?.takeIf { it.isNotBlank() }
+                    val archivedMatch = archivedByNormPath[normPath] ?: archivedByNormPath[normOwner]
+                    val preferredRaw = archivedMatch?.path
+                        ?: node.projectOwner?.takeIf { it.isNotBlank() }
                         ?: node.projectPath.takeIf { it.isNotBlank() }
-                    val fallbackNormKey = normOwner.ifEmpty { normPath }
+                    val fallbackNormKey = archivedMatch?.path?.let(::normalizeProjectPathKey)?.takeIf { it.isNotEmpty() }
+                        ?: normOwner.ifEmpty { normPath }
                     if (preferredRaw != null && fallbackNormKey.isNotEmpty()) {
                         val bucket = unmatchedByNormKey.getOrPut(fallbackNormKey) {
                             preferredRaw to mutableListOf()
@@ -543,36 +556,52 @@ internal data class HomeProject(
  * Normalizes a POSIX or Windows project path for cross-field matching (`project.path`,
  * `project.folders`, `project.repositories`, `session.projectPath`, and `session.projectOwner`).
  */
-internal fun normalizeProjectPathKey(path: String): String {
-    val trimmed = path.trim()
-    if (trimmed.isEmpty()) return ""
-    val isWindows = (trimmed.length >= 2 && trimmed[1] == ':' && trimmed[0].isLetter()) ||
-        trimmed.startsWith("\\\\") ||
-        ('\\' in trimmed && !trimmed.startsWith("/"))
-    if (isWindows) {
-        val unified = trimmed.replace('\\', '/')
-        val collapsed = unified.trimEnd('/')
-        val base = when {
-            collapsed.length == 2 && collapsed[1] == ':' -> "$collapsed/"
-            collapsed.isEmpty() -> "/"
-            else -> collapsed
-        }
-        return base.lowercase(Locale.ROOT)
-    }
-    val collapsed = trimmed.trimEnd('/')
-    return collapsed.ifEmpty { "/" }
-}
+internal fun normalizeProjectPathKey(path: String): String =
+    HostFolderPath.normalizeProjectPathKey(path)
 
-private fun projectOwnedNormalizedPathKeys(project: Project): Set<String> {
-    val keys = HashSet<String>()
-    normalizeProjectPathKey(project.path).takeIf { it.isNotEmpty() }?.let(keys::add)
-    for (folder in project.folders.orEmpty()) {
-        normalizeProjectPathKey(folder).takeIf { it.isNotEmpty() }?.let(keys::add)
+private fun projectOwnedNormalizedPathKeys(project: Project): Set<String> =
+    HostFolderPath.projectOwnedPathKeys(project)
+
+internal data class HomeProjectDragBuckets(
+    val noProjects: List<HomeProject>,
+    val pinnedReorderable: List<HomeProject>,
+    val pinnedFixed: List<HomeProject>,
+    val unpinnedReorderable: List<HomeProject>,
+    val unpinnedFixed: List<HomeProject>,
+)
+
+/**
+ * Splits project rows into reorderable drag buckets and non-reorderable fixed rows so single-host
+ * drag-reorder (`!allowOfflineDrag`) excludes unregistered/archived fallback rows from drag targets.
+ */
+internal fun partitionHomeProjectDragBuckets(
+    items: List<HomeProject>,
+    allowOfflineDrag: Boolean,
+): HomeProjectDragBuckets {
+    val noProjects = mutableListOf<HomeProject>()
+    val pinnedReorderable = mutableListOf<HomeProject>()
+    val pinnedFixed = mutableListOf<HomeProject>()
+    val unpinnedReorderable = mutableListOf<HomeProject>()
+    val unpinnedFixed = mutableListOf<HomeProject>()
+    for (item in items) {
+        if (item.project == null) {
+            noProjects.add(item)
+            continue
+        }
+        val inDragBucket = allowOfflineDrag || (item.canReorderOnHost && item.project.canMove)
+        if (item.isPinned) {
+            if (inDragBucket) pinnedReorderable.add(item) else pinnedFixed.add(item)
+        } else {
+            if (inDragBucket) unpinnedReorderable.add(item) else unpinnedFixed.add(item)
+        }
     }
-    for (repo in project.repositories.orEmpty()) {
-        normalizeProjectPathKey(repo.path).takeIf { it.isNotEmpty() }?.let(keys::add)
-    }
-    return keys
+    return HomeProjectDragBuckets(
+        noProjects = noProjects,
+        pinnedReorderable = pinnedReorderable,
+        pinnedFixed = pinnedFixed,
+        unpinnedReorderable = unpinnedReorderable,
+        unpinnedFixed = unpinnedFixed,
+    )
 }
 
 internal data class HostProjectMove(
