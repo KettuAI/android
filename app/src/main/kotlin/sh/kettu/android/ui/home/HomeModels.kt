@@ -163,6 +163,16 @@ internal data class HomeProject(
     /** True when `projects.archive` can run (registered and not already archived on the host). */
     val canArchiveRegisteredProject: Boolean get() = canManageRegisteredProject && !isArchivedOnHost
 
+    /**
+     * True when starting a new session from this row is valid (`No project` or an active
+     * non-archived registered project). Archived projects are excluded because `NewSessionScreen`
+     * filters them out and would silently fall back to another project.
+     */
+    val canStartSession: Boolean get() = project == null || (isRegisteredProject && !isArchivedOnHost)
+
+    /** True when host-side drag-reorder (`projects.move` / pinned project order) is valid. */
+    val canReorderOnHost: Boolean get() = project != null && isRegisteredProject && !isArchivedOnHost
+
     /** True when host pin and session-sort RPCs can run (registered projects and `No project`). */
     val canPinOrSortOnHost: Boolean get() = project == null || isRegisteredProject
 
@@ -563,6 +573,66 @@ private fun projectOwnedNormalizedPathKeys(project: Project): Set<String> {
         normalizeProjectPathKey(repo.path).takeIf { it.isNotEmpty() }?.let(keys::add)
     }
     return keys
+}
+
+internal data class HostProjectMove(
+    val movedPath: String,
+    val beforePath: String?,
+)
+
+/**
+ * Filters a pinned project drag-reorder result to active (non-archived) host-registered project
+ * paths (canonicalized to each project's stored primary path), excluding synthetic unregistered
+ * and archived fallback rows.
+ */
+internal fun filterPinnedHostProjectOrder(
+    hostId: String,
+    finalIds: List<String>,
+    projects: List<Project>,
+): List<String> {
+    val prefix = "$hostId/"
+    val activeByKey = HashMap<String, String>(projects.size * 2)
+    for (p in projects) {
+        if (p.archivedAt != null) continue
+        val key = normalizeProjectPathKey(p.path)
+        if (key.isNotEmpty()) activeByKey.putIfAbsent(key, p.path)
+    }
+    return finalIds.mapNotNull { id ->
+        val raw = id.removePrefix(prefix)
+        if (raw.isEmpty() || raw == "__none__" || raw == ":none") return@mapNotNull null
+        activeByKey[normalizeProjectPathKey(raw)]
+    }
+}
+
+/**
+ * Resolves a single-host unpinned project drag-reorder into `(movedPath, beforePath)` using only
+ * active (non-archived) host-registered projects, skipping unregistered or archived fallback rows.
+ */
+internal fun resolveHostProjectMove(
+    hostId: String,
+    fromIndex: Int,
+    toIndex: Int,
+    initialIds: List<String>,
+    finalIds: List<String>,
+    projects: List<Project>,
+): HostProjectMove? {
+    val prefix = "$hostId/"
+    val activeByKey = HashMap<String, String>(projects.size * 2)
+    for (p in projects) {
+        if (p.archivedAt != null) continue
+        val key = normalizeProjectPathKey(p.path)
+        if (key.isNotEmpty()) activeByKey.putIfAbsent(key, p.path)
+    }
+    val movedRaw = initialIds.getOrNull(fromIndex)?.removePrefix(prefix) ?: return null
+    if (movedRaw.isEmpty() || movedRaw == "__none__" || movedRaw == ":none") return null
+    val movedPath = activeByKey[normalizeProjectPathKey(movedRaw)] ?: return null
+    val beforePath = finalIds.drop(toIndex + 1)
+        .asSequence()
+        .map { it.removePrefix(prefix) }
+        .filter { it.isNotEmpty() && it != "__none__" && it != ":none" }
+        .mapNotNull { activeByKey[normalizeProjectPathKey(it)] }
+        .firstOrNull()
+    return HostProjectMove(movedPath = movedPath, beforePath = beforePath)
 }
 
 internal val HomeNode.waitingTitle: String

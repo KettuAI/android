@@ -194,7 +194,7 @@ internal fun LazyListScope.homeTreeProjectItems(
             !preserveInputOrder &&
             item.project != null &&
             bucketKeys.size > 1 &&
-            (allowOfflineDrag || (online && item.project.canMove))
+            (allowOfflineDrag || (online && item.canReorderOnHost && item.project.canMove))
 
         item(
             key = headerKey,

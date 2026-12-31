@@ -10,9 +10,14 @@ import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.HostUiState
 import sh.kettu.android.ui.common.HostLinkVisual
 import sh.kettu.kit.client.FixtureChannel
+import sh.kettu.kit.model.BotChat
 import sh.kettu.kit.model.BotSessionRef
 import sh.kettu.kit.model.BotView
 import sh.kettu.kit.model.HeldByUser
+import sh.kettu.kit.model.HomeProjectLayout
+import sh.kettu.kit.model.HomeProjectSort
+import sh.kettu.kit.model.NoProject
+import sh.kettu.kit.model.PinScope
 import sh.kettu.kit.model.Project
 import sh.kettu.kit.model.SessionAttention
 import sh.kettu.kit.model.SessionOrigin
@@ -577,6 +582,137 @@ class WorkflowTaskHomeTreeTest {
             val rows = HomeProject.rowsForHost(host, state)
             assertEquals(listOf(kettuPrefixedUserPath), rows.map { it.project?.path })
             assertEquals(listOf("task-user-kettu-plugins"), rows.single().nodes.map { it.parentId })
+        } finally {
+            host.stop()
+        }
+    }
+
+    @Test
+    fun `bot workflow tasks matched via unhydrated bot chat id or bot_work step session are filtered out`() {
+        val host = testHost()
+        try {
+            val regularProject = Project(path = "/work/quantdesk", name = "quantdesk")
+            val botChatOnlyTask = TaskSummary(
+                id = "task-bot-chat-ref",
+                projectPath = "/srv/private/custom-folder",
+                title = "Started from unhydrated Bot chat",
+                workflowId = "wf-1",
+                workflowName = "Feature flow",
+                status = TaskStatus.DONE,
+                from = TaskFrom(sessionId = "sess-bot-chat-unhydrated"),
+                createdAt = 1_000.0,
+                updatedAt = 2_000.0,
+            )
+            val botWorkStepSession = SessionSummary(
+                id = "sess-step-botwork",
+                agentId = "codex",
+                projectPath = "/srv/private/another-folder",
+                title = "Bot work step",
+                status = SessionStatus.READY,
+                origin = SessionOrigin.BOT_WORK,
+                bot = BotSessionRef(botId = "bot-1", role = BotSessionRef.Role.WORK),
+                createdAt = 1_100.0,
+                updatedAt = 2_100.0,
+            )
+            val botWorkStepTask = TaskSummary(
+                id = "task-botwork-step",
+                projectPath = "/srv/private/another-folder",
+                title = "Task with bot_work step",
+                workflowId = "wf-1",
+                workflowName = "Feature flow",
+                status = TaskStatus.DONE,
+                steps = listOf(
+                    TaskStepSummary(
+                        id = "s1",
+                        name = "Build",
+                        state = StepState.DONE,
+                        rounds = 1,
+                        agentId = "codex",
+                        sessionId = botWorkStepSession.id,
+                        startedAt = 1_100.0,
+                    ),
+                ),
+                createdAt = 1_050.0,
+                updatedAt = 2_100.0,
+            )
+            val state = HostUiState(
+                id = host.id,
+                name = host.knownHost.name,
+                linkVisual = HostLinkVisual.Online,
+                projects = listOf(regularProject),
+                sessions = listOf(botWorkStepSession),
+                tasks = listOf(botChatOnlyTask, botWorkStepTask),
+                bots = listOf(
+                    BotView(
+                        id = "bot-1",
+                        name = "QDesk",
+                        chats = listOf(BotChat(id = "c1", sessionId = "sess-bot-chat-unhydrated")),
+                    ),
+                ),
+                loaded = true,
+            )
+
+            assertTrue(buildHostHomeTree(host, state).isEmpty())
+            assertEquals(listOf(regularProject.path), HomeProject.rowsForHost(host, state).map { it.project?.path })
+        } finally {
+            host.stop()
+        }
+    }
+
+    @Test
+    fun `explicitly pinned Bot workspace workflow tasks remain visible in Pinned without synthesizing a workspace project`() {
+        val host = testHost()
+        try {
+            val regularProject = Project(path = "/work/quantdesk", name = "quantdesk")
+            val botWorkspace = "/home/demo/.local/share/kettu/bots/bot-878ebbaa5957/workspace"
+            val pinnedGlobalBotTask = TaskSummary(
+                id = "task-bot-pin-global",
+                projectPath = botWorkspace,
+                title = "Pinned global Bot task",
+                workflowId = "wf-1",
+                workflowName = "Feature flow",
+                status = TaskStatus.DONE,
+                pinnedAt = 3_000.0,
+                pinScope = PinScope.SIDEBAR,
+                createdAt = 1_000.0,
+                updatedAt = 3_000.0,
+            )
+            val pinnedComputerBotTask = TaskSummary(
+                id = "task-bot-pin-computer",
+                projectPath = botWorkspace,
+                title = "Pinned computer Bot task",
+                workflowId = "wf-1",
+                workflowName = "Feature flow",
+                status = TaskStatus.DONE,
+                pinnedAt = 2_500.0,
+                pinScope = PinScope.GLOBAL,
+                createdAt = 1_000.0,
+                updatedAt = 2_500.0,
+            )
+            val state = HostUiState(
+                id = host.id,
+                name = host.knownHost.name,
+                linkVisual = HostLinkVisual.Online,
+                projects = listOf(regularProject),
+                tasks = listOf(pinnedGlobalBotTask, pinnedComputerBotTask),
+                noProject = NoProject(sidebarPins = true),
+                loaded = true,
+            )
+
+            val grouped = HomeProjectsSnapshot.build(
+                hostPairs = listOf(host to state),
+                several = true,
+                layout = HomeProjectLayout.COMPUTER,
+                sort = HomeProjectSort.CUSTOM,
+                showEmpty = true,
+                flatOrder = emptyList(),
+            )
+            assertEquals(listOf(regularProject.path), grouped.allDisplayedItems.mapNotNull { it.project?.path })
+            assertEquals(listOf("task-bot-pin-global"), grouped.pinned.nodes.map { it.parentId })
+            assertEquals(
+                listOf("task-bot-pin-computer"),
+                grouped.groups.single().computerPinned.nodes.map { it.parentId },
+            )
         } finally {
             host.stop()
         }

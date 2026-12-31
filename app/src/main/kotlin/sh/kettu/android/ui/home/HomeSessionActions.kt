@@ -30,6 +30,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -631,7 +632,7 @@ internal fun HomeProjectContextMenu(
                 },
             )
         }
-        if (canPinOrSort) {
+        if (item.canStartSession) {
             DropdownMenuItem(
                 text = { Text(KettuStrings.t("New session"), style = KettuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.ink) },
                 leadingIcon = { KettuIconView(icon = KettuIcon.NewSession, size = 16.dp, tint = colors.ink) },
@@ -855,7 +856,20 @@ internal fun ArchiveProjectConfirmDialog(
 ) {
     val colors = Palette.colors
     val scope = rememberCoroutineScope()
+    val hostState by host.state.collectAsState()
     var working by remember { mutableStateOf(false) }
+
+    // If another device/actor archives the project while this confirmation dialog is idle,
+    // dismiss it automatically. Keep an in-flight archive composed so its success callback runs.
+    val archivedExternally = remember(hostState.projects, project.path) {
+        val targetKey = normalizeProjectPathKey(project.path)
+        hostState.projects.firstOrNull {
+            it.path == project.path || (targetKey.isNotEmpty() && normalizeProjectPathKey(it.path) == targetKey)
+        }?.archivedAt != null
+    }
+    LaunchedEffect(archivedExternally, working) {
+        if (archivedExternally && !working) onDismiss()
+    }
 
     AlertDialog(
         onDismissRequest = { if (!working) onDismiss() },

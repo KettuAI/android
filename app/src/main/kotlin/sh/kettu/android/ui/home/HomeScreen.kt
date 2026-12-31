@@ -631,7 +631,7 @@ fun HomeScreen(
     }
     val onNewSessionForProject: (HomeProject) -> Unit = remember(onNavigate) {
         { item: HomeProject ->
-            if (item.canPinOrSortOnHost) {
+            if (item.canStartSession) {
                 onNavigate(
                     AppRoute.NewSession(
                         NewSessionTarget(
@@ -857,10 +857,13 @@ fun HomeScreen(
             return
         }
         val targetHost = host ?: return
-        val prefix = "${targetHost.id}/"
+        val activeProjects = targetHost.state.value.projects
         if (isPinnedBucket) {
-            val nextPaths = finalIds.map { it.removePrefix(prefix) }
-                .filter { it.isNotEmpty() && it != "__none__" }
+            val nextPaths = filterPinnedHostProjectOrder(
+                hostId = targetHost.id,
+                finalIds = finalIds,
+                projects = activeProjects,
+            )
             if (nextPaths.isNotEmpty()) {
                 scope.launch {
                     ProjectRpcActions.setPinnedProjectOrder(targetHost, nextPaths)
@@ -868,25 +871,15 @@ fun HomeScreen(
                 }
             }
         } else {
-            val registeredKeys = targetHost.state.value.projects
-                .filter { it.archivedAt == null }
-                .mapTo(HashSet()) { normalizeProjectPathKey(it.path) }
-            val movedPath = initialIds.getOrNull(fromIdx)
-                ?.removePrefix(prefix)
-                ?.takeIf {
-                    it.isNotEmpty() &&
-                        it != "__none__" &&
-                        normalizeProjectPathKey(it) in registeredKeys
-                }
-                ?: return
-            val beforePath = finalIds.drop(toIdx + 1)
-                .map { it.removePrefix(prefix) }
-                .firstOrNull {
-                    it.isNotEmpty() &&
-                        it != "__none__" &&
-                        normalizeProjectPathKey(it) in registeredKeys
-                }
-            targetHost.moveProject(movedPath, before = beforePath)
+            val move = resolveHostProjectMove(
+                hostId = targetHost.id,
+                fromIndex = fromIdx,
+                toIndex = toIdx,
+                initialIds = initialIds,
+                finalIds = finalIds,
+                projects = activeProjects,
+            ) ?: return
+            targetHost.moveProject(move.movedPath, before = move.beforePath)
         }
     }
 
@@ -3173,7 +3166,7 @@ private fun LazyListScope.homeDrilldownProjectItems(
             !preserveInputOrder &&
             item.project != null &&
             bucketKeys.size > 1 &&
-            (allowOfflineDrag || (online && item.project.canMove))
+            (allowOfflineDrag || (online && item.canReorderOnHost && item.project.canMove))
         val isDragging = reorderState.draggingItemKey == item.id
 
         HomeProjectRowItem(

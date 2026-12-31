@@ -74,14 +74,22 @@ object ArchivedSessionsModel {
         query: String,
         projectName: (String) -> String,
         agentName: (String?) -> String,
+        projects: List<Project> = emptyList(),
     ): List<SessionSummary> {
         val words = queryWords(query).map(::normalizeForSearch)
+        val ownedProjectKeys = if (project is ArchivedProjectFilter.Project) {
+            ownedPathKeys(project.path, projects)
+        } else {
+            emptySet()
+        }
         return sessions.filter { summary ->
             when (project) {
                 ArchivedProjectFilter.All -> Unit
                 ArchivedProjectFilter.NoProject -> if (!summary.scratch) return@filter false
                 is ArchivedProjectFilter.Project -> {
-                    if (summary.scratch || summary.projectPath != project.path) return@filter false
+                    if (summary.scratch || !matchesOwnedProject(summary, project.path, ownedProjectKeys)) {
+                        return@filter false
+                    }
                 }
             }
             if (agentId != null && summary.agentId != agentId) return@filter false
@@ -159,14 +167,23 @@ object ArchivedSessionsModel {
         projectName: (String) -> String,
         noProjectLabel: String = "No project",
         locale: Locale = Locale.getDefault(),
+        projects: List<Project> = emptyList(),
     ): List<ArchivedProjectFacet> {
+        val ownerByKey = ownerPathByNormalizedKey(projects)
         val countsByPath = HashMap<String, Int>()
         var scratchCount = 0
         for (summary in sessions) {
             if (summary.scratch) {
                 scratchCount++
             } else {
-                countsByPath[summary.projectPath] = (countsByPath[summary.projectPath] ?: 0) + 1
+                val bucketPath = if (ownerByKey.isEmpty()) {
+                    summary.projectPath
+                } else {
+                    ownerByKey[normalizePathKey(summary.projectPath)]
+                        ?: summary.projectOwner?.let { ownerByKey[normalizePathKey(it)] }
+                        ?: summary.projectPath
+                }
+                countsByPath[bucketPath] = (countsByPath[bucketPath] ?: 0) + 1
             }
         }
         val collator = Collator.getInstance(locale).apply { strength = Collator.SECONDARY }
@@ -268,5 +285,80 @@ object ArchivedSessionsModel {
     private fun normalizeForSearch(value: String): String {
         val decomposed = Normalizer.normalize(value, Normalizer.Form.NFD)
         return diacriticRegex.replace(decomposed, "").lowercase(Locale.ROOT)
+    }
+
+    internal fun normalizePathKey(path: String): String {
+        val trimmed = path.trim()
+        if (trimmed.isEmpty()) return ""
+        val isWindows = (trimmed.length >= 2 && trimmed[1] == ':' && trimmed[0].isLetter()) ||
+            trimmed.startsWith("\\\\") ||
+            ('\\' in trimmed && !trimmed.startsWith("/"))
+        if (isWindows) {
+            val unified = trimmed.replace('\\', '/')
+            val collapsed = unified.trimEnd('/')
+            val base = when {
+                collapsed.length == 2 && collapsed[1] == ':' -> "$collapsed/"
+                collapsed.isEmpty() -> "/"
+                else -> collapsed
+            }
+            return base.lowercase(Locale.ROOT)
+        }
+        val collapsed = trimmed.trimEnd('/')
+        return collapsed.ifEmpty { "/" }
+    }
+
+    private fun ownerPathByNormalizedKey(projects: List<Project>): Map<String, String> {
+        if (projects.isEmpty()) return emptyMap()
+        val map = HashMap<String, String>(projects.size * 2)
+        for (project in projects) {
+            normalizePathKey(project.path).takeIf { it.isNotEmpty() }?.let { map[it] = project.path }
+        }
+        for (project in projects) {
+            for (folder in project.folders.orEmpty()) {
+                normalizePathKey(folder).takeIf { it.isNotEmpty() }?.let { map.putIfAbsent(it, project.path) }
+            }
+        }
+        for (project in projects) {
+            for (repo in project.repositories.orEmpty()) {
+                normalizePathKey(repo.path).takeIf { it.isNotEmpty() }?.let { map.putIfAbsent(it, project.path) }
+            }
+        }
+        return map
+    }
+
+    private fun ownedPathKeys(targetPath: String, projects: List<Project>): Set<String> {
+        val keys = HashSet<String>()
+        val targetKey = normalizePathKey(targetPath)
+        if (targetKey.isNotEmpty()) keys.add(targetKey)
+        if (targetKey.isEmpty() || projects.isEmpty()) return keys
+
+        val matched = projects.firstOrNull { normalizePathKey(it.path) == targetKey }
+            ?: projects.firstOrNull { p ->
+                p.folders.orEmpty().any { normalizePathKey(it) == targetKey } ||
+                    p.repositories.orEmpty().any { normalizePathKey(it.path) == targetKey }
+            }
+            ?: return keys
+
+        normalizePathKey(matched.path).takeIf { it.isNotEmpty() }?.let(keys::add)
+        for (folder in matched.folders.orEmpty()) {
+            normalizePathKey(folder).takeIf { it.isNotEmpty() }?.let(keys::add)
+        }
+        for (repo in matched.repositories.orEmpty()) {
+            normalizePathKey(repo.path).takeIf { it.isNotEmpty() }?.let(keys::add)
+        }
+        return keys
+    }
+
+    private fun matchesOwnedProject(
+        summary: SessionSummary,
+        rawTargetPath: String,
+        ownedKeys: Set<String>,
+    ): Boolean {
+        if (summary.projectPath == rawTargetPath) return true
+        if (ownedKeys.isEmpty()) return false
+        val sessionKey = normalizePathKey(summary.projectPath)
+        if (sessionKey.isNotEmpty() && sessionKey in ownedKeys) return true
+        val ownerKey = summary.projectOwner?.let(::normalizePathKey).orEmpty()
+        return ownerKey.isNotEmpty() && ownerKey in ownedKeys
     }
 }

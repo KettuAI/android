@@ -158,6 +158,7 @@ fun ArchivedSessionsRedesignScreen(
             query = query,
             projectName = { hostState.projectName(it) },
             agentName = { hostState.agentName(it) },
+            projects = hostState.projects,
         )
     }
     val groups = remember(shown) { ArchivedSessionsModel.groupByDate(shown) }
@@ -166,6 +167,7 @@ fun ArchivedSessionsRedesignScreen(
             sessions = allArchived,
             projectName = { hostState.projectName(it) },
             noProjectLabel = KettuStrings.t("No project"),
+            projects = hostState.projects,
         )
     }
     val agentFacets = remember(allArchived, projectFilter, hostState.projects, hostState.agents) {
@@ -176,6 +178,7 @@ fun ArchivedSessionsRedesignScreen(
             query = "",
             projectName = { hostState.projectName(it) },
             agentName = { hostState.agentName(it) },
+            projects = hostState.projects,
         )
         ArchivedSessionsModel.agentFacets(scoped, agentName = { hostState.agentName(it) })
     }

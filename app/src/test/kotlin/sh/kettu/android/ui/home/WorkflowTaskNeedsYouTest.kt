@@ -14,6 +14,8 @@ import sh.kettu.android.app.HostUiState
 import sh.kettu.android.app.NeedItem
 import sh.kettu.android.app.RequestStore
 import sh.kettu.android.ui.common.HostLinkVisual
+import sh.kettu.android.ui.overview.buildOverviewNodes
+import sh.kettu.android.ui.overview.computeOverviewAttentionCount
 import sh.kettu.kit.client.FixtureChannel
 import sh.kettu.kit.model.BotSessionRef
 import sh.kettu.kit.model.BotView
@@ -405,10 +407,25 @@ class WorkflowTaskNeedsYouTest {
         assertTrue(derived.tree.isEmpty())
         assertEquals(listOf(regularProject.path), derived.projects.map { it.project?.path })
 
-        // Still counted in global Needs-you counters, Overview attention, RequestStore, and HomeNeedsYou.
+        // Still counted in global Needs-you counters, Overview attention/nodes, RequestStore, and HomeNeedsYou.
         assertEquals(1, derived.hiddenBotTaskNodes.size)
         assertEquals(1, derived.overviewAttentionCount)
+        assertEquals(1, computeOverviewAttentionCount(listOf(host to state)))
+        val overviewNodes = buildOverviewNodes(listOf(host to state))
+        assertEquals(listOf(botTask.id), overviewNodes.map { it.parentId })
         assertEquals(2, derived.needsCount)
+
+        // A non-waiting (DONE) Bot workflow task stays out of buildOverviewNodes as well.
+        val doneBotTask = botTask.copy(
+            id = "task-bot-done",
+            status = TaskStatus.DONE,
+            needsYou = false,
+            needKinds = emptyList(),
+            steps = listOf(step("design", state = StepState.DONE, sessionId = reviewStepSession.id)),
+        )
+        val doneState = state.copy(sessions = listOf(botMain), tasks = listOf(doneBotTask))
+        assertEquals(0, computeOverviewAttentionCount(listOf(host to doneState)))
+        assertTrue(buildOverviewNodes(listOf(host to doneState)).isEmpty())
 
         val store = RequestStore(scope)
         val states = mapOf(host.id to state)

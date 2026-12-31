@@ -48,6 +48,8 @@ import sh.kettu.kit.core.obj
 import sh.kettu.kit.core.str
 import sh.kettu.kit.model.AgentOptions
 import sh.kettu.kit.model.AgentStatus
+import sh.kettu.kit.model.ArchivedProjectFilter
+import sh.kettu.kit.model.ArchivedSessionsModel
 import sh.kettu.kit.model.BotList
 import sh.kettu.kit.model.HomeProjectLayout
 import sh.kettu.kit.model.HomeProjectSort
@@ -800,24 +802,32 @@ class HomeProjectsCompletenessTest {
             assertFalse(noProjectRow.isArchivedOnHost)
             assertFalse(noProjectRow.canManageRegisteredProject)
             assertFalse(noProjectRow.canArchiveRegisteredProject)
+            assertTrue(noProjectRow.canStartSession)
+            assertFalse(noProjectRow.canReorderOnHost)
             assertTrue(noProjectRow.canPinOrSortOnHost)
 
             assertTrue(activeRow.isRegisteredProject)
             assertFalse(activeRow.isArchivedOnHost)
             assertTrue(activeRow.canManageRegisteredProject)
             assertTrue(activeRow.canArchiveRegisteredProject)
+            assertTrue(activeRow.canStartSession)
+            assertTrue(activeRow.canReorderOnHost)
             assertTrue(activeRow.canPinOrSortOnHost)
 
             assertTrue(archivedFallbackRow.isRegisteredProject)
             assertTrue(archivedFallbackRow.isArchivedOnHost)
             assertTrue(archivedFallbackRow.canManageRegisteredProject)
             assertFalse(archivedFallbackRow.canArchiveRegisteredProject)
+            assertFalse(archivedFallbackRow.canStartSession)
+            assertFalse(archivedFallbackRow.canReorderOnHost)
             assertTrue(archivedFallbackRow.canPinOrSortOnHost)
 
             assertFalse(unregisteredFallbackRow.isRegisteredProject)
             assertFalse(unregisteredFallbackRow.isArchivedOnHost)
             assertFalse(unregisteredFallbackRow.canManageRegisteredProject)
             assertFalse(unregisteredFallbackRow.canArchiveRegisteredProject)
+            assertFalse(unregisteredFallbackRow.canStartSession)
+            assertFalse(unregisteredFallbackRow.canReorderOnHost)
             assertFalse(unregisteredFallbackRow.canPinOrSortOnHost)
 
             // Opening the unregistered fallback row keeps its folder name and live sessions
@@ -826,6 +836,7 @@ class HomeProjectsCompletenessTest {
             assertNull(fallbackTarget.registeredProject)
             assertEquals("cli-tools", fallbackTarget.displayProject?.name)
             assertEquals("/work/cli-tools", fallbackTarget.canonicalPath)
+            assertFalse(fallbackTarget.canStartSession)
             assertNull(fallbackTarget.newSessionProjectPath)
             assertEquals(listOf("s-unreg"), fallbackTarget.currentItem.nodes.map { it.parentId })
             assertFalse(fallbackTarget.isGone)
@@ -833,11 +844,13 @@ class HomeProjectsCompletenessTest {
             assertFalse(fallbackTarget.canArchiveProject)
             assertFalse(fallbackTarget.canSortOnHost)
 
-            // Opening an archived registered project keeps management/remove available but hides Archive.
+            // Opening an archived registered project keeps management/remove available but hides Archive and New session.
             val archivedTarget = resolveProjectPageTarget(h, state, rows, "/work/legacy/")
             assertNotNull(archivedTarget.registeredProject)
             assertEquals("/work/legacy", archivedTarget.canonicalPath)
             assertFalse(archivedTarget.canArchiveProject)
+            assertFalse(archivedTarget.canStartSession)
+            assertNull(archivedTarget.newSessionProjectPath)
             assertFalse(archivedTarget.isGone)
 
             // Opening a registered project with a trailing slash resolves to the exact stored path
@@ -903,6 +916,166 @@ class HomeProjectsCompletenessTest {
             assertTrue(sameProjectPathTarget("""C:\Users\Dev\App\""", "c:/users/dev/app"))
             assertFalse(sameProjectPathTarget("/work/quantdesk", null))
             assertTrue(sameProjectPathTarget(null, null))
+        } finally {
+            h.stop()
+        }
+    }
+
+    @Test
+    fun `host project reorder helpers exclude archived and unregistered fallback rows`() {
+        val projects = listOf(
+            Project(path = "/work/a", name = "a"),
+            Project(path = "/work/b", name = "b"),
+            Project(path = "/work/archived", name = "archived", archivedAt = 1_000.0),
+        )
+        val hostId = "h1"
+
+        // Moving an archived or unregistered fallback row is rejected.
+        assertNull(
+            resolveHostProjectMove(
+                hostId = hostId,
+                fromIndex = 2,
+                toIndex = 0,
+                initialIds = listOf("h1//work/a", "h1//work/b", "h1//work/archived"),
+                finalIds = listOf("h1//work/archived", "h1//work/a", "h1//work/b"),
+                projects = projects,
+            ),
+        )
+        assertNull(
+            resolveHostProjectMove(
+                hostId = hostId,
+                fromIndex = 2,
+                toIndex = 0,
+                initialIds = listOf("h1//work/a", "h1//work/b", "h1//work/unregistered"),
+                finalIds = listOf("h1//work/unregistered", "h1//work/a", "h1//work/b"),
+                projects = projects,
+            ),
+        )
+
+        // Dropping an active project before an archived/unregistered neighbor skips those neighbors.
+        assertEquals(
+            HostProjectMove(movedPath = "/work/a", beforePath = "/work/b"),
+            resolveHostProjectMove(
+                hostId = hostId,
+                fromIndex = 0,
+                toIndex = 0,
+                initialIds = listOf("h1//work/a", "h1//work/archived", "h1//work/unregistered", "h1//work/b"),
+                finalIds = listOf("h1//work/a", "h1//work/archived", "h1//work/unregistered", "h1//work/b"),
+                projects = projects,
+            ),
+        )
+        assertEquals(
+            HostProjectMove(movedPath = "/work/a", beforePath = null),
+            resolveHostProjectMove(
+                hostId = hostId,
+                fromIndex = 0,
+                toIndex = 1,
+                initialIds = listOf("h1//work/a", "h1//work/b", "h1//work/archived"),
+                finalIds = listOf("h1//work/b", "h1//work/a", "h1//work/archived"),
+                projects = projects,
+            ),
+        )
+
+        // Pinned bucket order retains only active registered projects.
+        assertEquals(
+            listOf("/work/b", "/work/a"),
+            filterPinnedHostProjectOrder(
+                hostId = hostId,
+                finalIds = listOf("h1/__none__", "h1//work/b", "h1//work/archived", "h1//work/unregistered", "h1//work/a/"),
+                projects = projects,
+            ),
+        )
+    }
+
+    @Test
+    fun `ArchivedSessionsModel filter matches every archived session counted by HomeProject archivedCount`() {
+        val h = host("WinBox", 14)
+        try {
+            val multiFolder = Project(
+                path = """C:\Users\Dev\MainApp""",
+                name = "MainApp",
+                folders = listOf("""C:\Users\Dev\MainApp""", """C:\Users\Dev\SharedLib"""),
+                repositories = listOf(
+                    ProjectRepository(
+                        path = """C:\Users\Dev\MainApp\packages\nested""",
+                        name = "nested",
+                        source = "discovered",
+                        git = true,
+                    ),
+                ),
+            )
+            val archivedPrimaryVariant = session("a-primary", """c:/users/dev/mainapp/""", archivedAt = 1_000.0)
+            val archivedSecondary = KettuJson.decodeFromJsonElement<SessionSummary>(
+                buildJsonObject {
+                    put("id", "a-secondary")
+                    put("agentId", "codex")
+                    put("projectPath", """C:\Users\Dev\SharedLib""")
+                    put("projectOwner", """C:\Users\Dev\MainApp""")
+                    put("status", "ready")
+                    put("archivedAt", 1_100.0)
+                    put("createdAt", 900.0)
+                    put("updatedAt", 1_100.0)
+                },
+            )
+            val archivedRepo = session("a-repo", """C:\Users\Dev\MainApp\packages\nested""", archivedAt = 1_200.0)
+            val archivedOwnerOnly = KettuJson.decodeFromJsonElement<SessionSummary>(
+                buildJsonObject {
+                    put("id", "a-owner")
+                    put("agentId", "codex")
+                    put("projectPath", """C:\Users\Dev\DetachedFolder""")
+                    put("projectOwner", """c:/users/dev/mainapp/""")
+                    put("status", "ready")
+                    put("archivedAt", 1_300.0)
+                    put("createdAt", 950.0)
+                    put("updatedAt", 1_300.0)
+                },
+            )
+            val archivedOther = session("a-other", """C:\Users\Dev\Other""", archivedAt = 1_400.0)
+            val allArchived = listOf(
+                archivedPrimaryVariant,
+                archivedSecondary,
+                archivedRepo,
+                archivedOwnerOnly,
+                archivedOther,
+            )
+            val state = HostUiState(
+                id = h.id,
+                name = h.knownHost.name,
+                linkVisual = HostLinkVisual.Online,
+                projects = listOf(multiFolder),
+                sessions = allArchived,
+                loaded = true,
+            )
+
+            val homeRow = HomeProject.rowsForHost(h, state).single()
+            assertEquals(4, homeRow.archivedCount)
+
+            val filtered = ArchivedSessionsModel.filter(
+                sessions = allArchived,
+                project = ArchivedProjectFilter.Project(multiFolder.path),
+                agentId = null,
+                query = "",
+                projectName = { state.projectName(it) },
+                agentName = { state.agentName(it) },
+                projects = state.projects,
+            )
+            assertEquals(
+                setOf("a-primary", "a-secondary", "a-repo", "a-owner"),
+                filtered.map { it.id }.toSet(),
+            )
+            assertEquals(homeRow.archivedCount, filtered.size)
+
+            // Gone-project route with trailing-slash variant still finds its archived sessions.
+            val goneFiltered = ArchivedSessionsModel.filter(
+                sessions = listOf(archivedOther),
+                project = ArchivedProjectFilter.Project("""c:/users/dev/other/"""),
+                agentId = null,
+                query = "",
+                projectName = { it },
+                agentName = { it ?: "" },
+                projects = emptyList(),
+            )
+            assertEquals(listOf("a-other"), goneFiltered.map { it.id })
         } finally {
             h.stop()
         }
