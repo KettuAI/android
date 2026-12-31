@@ -909,13 +909,16 @@ data class StepRoundSessionRef(
 data class TaskStepSummary(
     val id: String,
     val name: String,
-    /** Its name in the host's language when that differs from [name]; null from older hosts. */
-    val displayName: String? = null,
     val state: StepState = StepState.NOT_REACHED,
     val question: String? = null,
     val heldByUser: HeldByUser? = null,
     /** The user left this step out, so the task passes through it. */
     val skipped: Boolean = false,
+    /**
+     * Its agent was stopped before it handed anything in, as the task ended or the user left the
+     * step out: what it changed is still there. Only the host can tell; false from older ones.
+     */
+    val stoppedHalfway: Boolean = false,
     /** What its latest finished round brought about, in one short line. */
     val did: String? = null,
     val rounds: Int = 0,
@@ -929,6 +932,24 @@ data class TaskStepSummary(
     /** When its latest round started, for a step that ran more than once. */
     val roundStartedAt: Double? = null,
     val endedAt: Double? = null,
+    /** Its name in the host's language when that differs from [name]; null from older hosts. */
+    val displayName: String? = null,
+    /** How it is done: [MODE_INPUT] for a step of the user's own; null from older hosts. */
+    val mode: String? = null,
+) {
+    companion object {
+        const val MODE_INPUT = "input"
+    }
+}
+
+/** One arrow of a task's workflow, as its summary lists it. */
+@Serializable
+data class TaskSummaryEdge(
+    val from: String = "",
+    val outcome: String = "",
+    val to: List<String> = emptyList(),
+    val end: TaskEnd? = null,
+    val limit: Int? = null,
 )
 
 /** 任务来源会话。 */
@@ -969,6 +990,8 @@ data class TaskSummary(
     val endedEarly: Boolean = false,
     /** What it came to, in one short line; null from older hosts. */
     val result: String? = null,
+    /** The arrows between its steps; empty from older hosts. */
+    val edges: List<TaskSummaryEdge> = emptyList(),
 ) {
     /** True while this workflow task is actively running and has not been closed or archived. */
     val isActiveWorkflowTask: Boolean

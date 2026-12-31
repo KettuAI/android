@@ -191,7 +191,7 @@ class WorkflowSessionSyncTest {
     }
 
     @Test
-    fun `activeSessionSuggestions keeps started workflows, running or ended, and clears answered and deleted ones`() {
+    fun `activeSessionSuggestions keeps started workflows, running or ended, and clears archived answered and deleted ones`() {
         val runningCard = sampleSuggestion(
             id = "wfs-aaaaaaaaaaaa",
             answer = WorkflowSuggestion.Answer.Started("task-running", emptyList()),
@@ -268,7 +268,7 @@ class WorkflowSessionSyncTest {
             tasksAuthoritative = true,
         )
 
-        assertEquals(listOf(runningCard, cancelledCard, doneCard, deliveredCard), active)
+        assertEquals(listOf(runningCard, doneCard, deliveredCard), active)
     }
 
     @Test

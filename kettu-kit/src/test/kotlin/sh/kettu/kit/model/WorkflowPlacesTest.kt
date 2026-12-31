@@ -42,7 +42,7 @@ class WorkflowPlacesTest {
         hasOlder: Boolean = false,
         known: Boolean = true,
         running: Set<String> = emptySet(),
-    ) = placeWorkflows(rounds.map(RoundWorkflows::of), cards, hasOlder, known, running)
+    ) = placeWorkflows(rounds.map { RoundWorkflows.of(it) }, cards, hasOlder, known, running)
 
     @Test
     fun `the card tells the end while the user has said nothing since it started`() {

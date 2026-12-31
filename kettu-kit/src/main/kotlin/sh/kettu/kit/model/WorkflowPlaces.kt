@@ -34,12 +34,15 @@ data class RoundWorkflows(
 
     companion object {
         /** Reads a round, which starts at a user message or at the first entry loaded. */
-        fun of(round: List<ThreadEntry>): RoundWorkflows {
+        fun of(
+            round: List<ThreadEntry>,
+            cardIdOf: (ToolEntry) -> String? = ToolEntry::workflowSuggestionCardId,
+        ): RoundWorkflows {
             val opener = (round.firstOrNull() as? ThreadEntry.User)?.entry
             val marks = ArrayList<Mark>(0)
             for (entry in round) {
                 when (entry) {
-                    is ThreadEntry.Tool -> entry.entry.workflowSuggestionCardId()
+                    is ThreadEntry.Tool -> cardIdOf(entry.entry)
                         ?.let { marks.add(Mark.Card(entry.id, it)) }
                     is ThreadEntry.TaskDelivery -> marks.add(Mark.End(entry.entry))
                     else -> Unit

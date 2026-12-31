@@ -86,10 +86,12 @@ class WorkflowRunTest {
              "endedEarly":true,"result":"Total no longer adds postage twice",
              "steps":[{"id":"a","name":"01 Plan","displayName":"Plan","state":"done","did":"Two files to change",
                        "roundStartedAt":5,"startedAt":1,"endedAt":9},
-                      {"id":"b","name":"02 Test","state":"not_reached","skipped":true,"question":null}]}
+                      {"id":"b","name":"02 Test","state":"not_reached","skipped":true,"question":null},
+                      {"id":"c","name":"03 Ship","state":"not_reached","startedAt":7,"stoppedHalfway":true}]}
             """.trimIndent(),
         )
         assertTrue(newer.endedEarly)
+        assertEquals(listOf("c"), newer.stepsCutShort.map { it.id })
         assertEquals("Total no longer adds postage twice", newer.result)
         assertEquals("Two files to change", newer.steps[0].did)
         assertEquals("Plan", newer.steps[0].displayName)
@@ -98,12 +100,13 @@ class WorkflowRunTest {
         val older = ModelJson.decodeFromString<TaskSummary>(
             """
             {"id":"t","projectPath":"/p","title":"T","workflowId":"w","workflowName":"W","status":"running",
-             "endedEarly":null,"result":null,"steps":[{"id":"a","name":"Plan","state":"running","skipped":null,"did":null}]}
+             "endedEarly":null,"result":null,"steps":[{"id":"a","name":"Plan","state":"running","skipped":null,"stoppedHalfway":null,"did":null}]}
             """.trimIndent(),
         )
         assertFalse(older.endedEarly)
         assertNull(older.result)
         assertFalse(older.steps[0].skipped)
+        assertFalse(older.steps[0].stoppedHalfway)
         assertNull(older.steps[0].did)
 
         val delivery = """{"id":"d","taskId":"t","title":"T","status":"done"%s}"""

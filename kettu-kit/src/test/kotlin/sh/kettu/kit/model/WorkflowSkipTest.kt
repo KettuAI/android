@@ -1,7 +1,8 @@
 package sh.kettu.kit.model
 
 import org.junit.jupiter.api.Assertions.assertEquals
-import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.DynamicTest
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestFactory
@@ -173,11 +174,132 @@ class WorkflowSkipTest {
         }
     }
 
+    private fun taskOf(vararg states: Pair<String, StepState>, skipped: Set<String> = emptySet()) = TaskSummary(
+        id = "t",
+        projectPath = "/p",
+        title = "Task",
+        workflowId = "w",
+        workflowName = "Flow",
+        status = TaskStatus.RUNNING,
+        steps = states.map { (id, state) ->
+            TaskStepSummary(id = id, name = id, state = state, skipped = id in skipped)
+        },
+    )
+
+    private val line = workflowOf(cases.first().steps)
+
     @Test
     fun `a step left out goes on to the next one that is not`() {
-        val workflow = workflowOf(cases.first().steps)
-        assertEquals("build", workflow.stepAfterSkipping("plan"))
-        assertEquals("ship", workflow.stepAfterSkipping("plan", listOf("build")))
-        assertNull(workflow.stepAfterSkipping("ship"))
+        assertEquals(listOf("build"), line.stepsAfterSkip("plan"))
+        assertEquals(listOf("ship"), line.stepsAfterSkip("plan", listOf("build")))
+        assertEquals(emptyList<String>(), line.stepsAfterSkip("ship"))
+    }
+
+    @Test
+    fun `a choice the workflow no longer allows is dropped`() {
+        assertEquals(listOf("plan"), line.keptSkips(listOf("plan", "gone")))
+        assertEquals(line.steps.size - 1, line.keptSkips(line.steps.map { it.id }).size)
+    }
+
+    @Test
+    fun `a running task passes a step that is not done, by its view or its summary's arrows`() {
+        val task = taskOf("plan" to StepState.DONE, "build" to StepState.RUNNING, "ship" to StepState.NOT_REACHED)
+        assertFalse(canSkipTaskStep(task, null, "build"))
+        val listed = task.copy(
+            edges = line.steps.flatMap { step ->
+                step.outcomes.map { TaskSummaryEdge(step.id, it.name, it.to, it.end) }
+            },
+        )
+        assertTrue(canSkipTaskStep(listed, null, "build"))
+        assertFalse(canSkipTaskStep(listed, null, "plan"))
+        assertFalse(canSkipTaskStep(listed.copy(status = TaskStatus.DONE), null, "build"))
+    }
+
+    @Test
+    fun `a task ends early only with a finished step`() {
+        assertFalse(canFinishTaskEarly(taskOf("plan" to StepState.RUNNING)))
+        assertTrue(canFinishTaskEarly(taskOf("plan" to StepState.DONE, "build" to StepState.RUNNING)))
+        assertFalse(canFinishTaskEarly(taskOf("plan" to StepState.DONE, skipped = setOf("plan"))))
+    }
+
+    @Test
+    fun `bringing a step back stops what works after it`() {
+        val passed = taskOf(
+            "plan" to StepState.DONE,
+            "build" to StepState.NOT_REACHED,
+            "ship" to StepState.RUNNING,
+            skipped = setOf("build"),
+        )
+        assertEquals(listOf("ship"), stoppedByBringBack(passed, line, "build"))
+        assertEquals(listOf("ship"), stepsSinceSkip(passed, line, "build"))
+        val ahead = taskOf(
+            "plan" to StepState.RUNNING,
+            "build" to StepState.NOT_REACHED,
+            "ship" to StepState.NOT_REACHED,
+            skipped = setOf("build"),
+        )
+        assertEquals(emptyList<String>(), stoppedByBringBack(ahead, line, "build"))
+    }
+
+    @Test
+    fun `an early end counts what was done and tells of what it cut off`() {
+        val steps = taskOf(
+            "plan" to StepState.DONE,
+            "build" to StepState.NOT_REACHED,
+            "test" to StepState.NOT_REACHED,
+            "ship" to StepState.NOT_REACHED,
+            skipped = setOf("test"),
+        ).let { task ->
+            // Only what the host says counts: "ship" started and was not at work when the task ended.
+            task.copy(
+                steps = task.steps.map {
+                    when (it.id) {
+                        "build", "test" -> it.copy(startedAt = 1.0, stoppedHalfway = true)
+                        "ship" -> it.copy(startedAt = 1.0)
+                        else -> it
+                    }
+                },
+            )
+        }
+        assertEquals(listOf("plan", "build", "ship"), steps.countedSteps.map { it.id })
+        assertEquals(emptyList<TaskStepSummary>(), steps.stepsCutShort)
+
+        val early = steps.copy(status = TaskStatus.DONE, endedEarly = true)
+        assertEquals(1, early.doneStepCount)
+        assertEquals(listOf("plan"), early.countedSteps.map { it.id })
+        assertEquals(listOf("build"), early.stepsCutShort.map { it.id })
+    }
+
+    @Test
+    fun `the flowchart draws only the way past a step left out`() {
+        val workflow = Workflow(
+            name = "",
+            steps = listOf(
+                WorkflowStep(id = "build", name = "Build", outcomes = listOf(WorkflowOutcome(name = "done", to = listOf("review")))),
+                WorkflowStep(
+                    id = "review",
+                    name = "Review",
+                    outcomes = listOf(
+                        WorkflowOutcome(name = "good", to = listOf("ship")),
+                        WorkflowOutcome(name = "change", to = listOf("build")),
+                    ),
+                ),
+                WorkflowStep(id = "ship", name = "Ship", outcomes = listOf(WorkflowOutcome(name = "done", end = TaskEnd.DONE))),
+            ),
+        )
+        val task = taskOf("build" to StepState.RUNNING, "review" to StepState.NOT_REACHED, "ship" to StepState.NOT_REACHED)
+        fun drawn(skipped: Set<String>) = workflowToDraw(
+            TaskView(
+                summary = task.copy(steps = task.steps.map { it.copy(skipped = it.id in skipped) }),
+                text = "",
+                pace = Pace.BALANCED,
+                workflow = workflow,
+                workflowHash = "",
+            ),
+        ).steps.associate { step -> step.id to step.outcomes.map { it.name } }
+
+        assertEquals(listOf("good", "change"), drawn(emptySet())["review"])
+        assertEquals(listOf("good"), drawn(setOf("review"))["review"])
+        assertEquals(listOf("good"), drawn(setOf("build"))["review"])
     }
 }

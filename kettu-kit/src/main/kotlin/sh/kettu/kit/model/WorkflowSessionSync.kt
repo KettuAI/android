@@ -112,8 +112,8 @@ object WorkflowSessionSync {
     /**
      * Filters raw host [suggestions] down to the cards that belong in the session:
      * - `Waiting` / `Starting` / `Failed`: kept only while purpose is known and not passed by a later user turn.
-     * - `Started(taskId)`: kept while the task is known, running or ended, or while its end is told in
-     *   [entries]; not when it was deleted, or archived before it ended.
+     * - `Started(taskId)`: kept while its end is told in [entries], or the task is known and not
+     *   archived, running or ended; not when it was deleted.
      * - `Declined` / `Saved` / `NotSaved` / `Superseded` / `Revoked` / `Unknown`: terminal/invalidated, cleared.
      */
     fun activeSessionSuggestions(
@@ -146,7 +146,7 @@ object WorkflowSessionSync {
                     if (taskId in removedTaskIds) return@filter false
                     val task = tasksById[taskId]
                     if (task != null) {
-                        task.status.isOver || task.archivedAt == null
+                        task.archivedAt == null
                     } else {
                         !tasksAuthoritative
                     }
