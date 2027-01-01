@@ -33,7 +33,8 @@ object SiteIcon {
 
     /**
      * Candidate hosts to try for [link]'s icon, in order: the full host first, followed by its
-     * registrable domain when the host is a subdomain. Empty for disallowed links.
+     * registrable domain when the host is a subdomain. A subdomain that seems to carry something out
+     * of the conversation is left out. Empty for disallowed links.
      */
     fun sites(link: String): List<String> {
         val uri = parseHttpUri(link) ?: return emptyList()
@@ -41,7 +42,11 @@ object SiteIcon {
         val rawHost = uri.host ?: return emptyList()
         val host = normalizedHost(rawHost) ?: return emptyList()
         val registrable = registrableDomainOfNormalized(host) ?: return emptyList()
-        return if (registrable == host) listOf(host) else listOf(host, registrable)
+        return when {
+            registrable == host -> listOf(host)
+            AddressRisk.of("https://$host/") != null -> listOf(registrable)
+            else -> listOf(host, registrable)
+        }
     }
 
     /** Favicon service URL for a validated site host, or null when [site] is not allowed. */

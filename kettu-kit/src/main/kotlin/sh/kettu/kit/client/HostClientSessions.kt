@@ -7,6 +7,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -49,6 +50,8 @@ import sh.kettu.kit.model.OutlineTitle
 import sh.kettu.kit.model.ProblemReportEntry
 import sh.kettu.kit.model.ProjectHooksEntry
 import sh.kettu.kit.model.RemoteDelegationRecord
+import sh.kettu.kit.model.RemoteImageAnswer
+import sh.kettu.kit.model.RemoteImageFailure
 import sh.kettu.kit.model.RunningWork
 import sh.kettu.kit.model.ScreenClaims
 import sh.kettu.kit.model.ScreenRequest
@@ -818,6 +821,51 @@ suspend fun HostClient.blob(sessionId: String, hash: String): SessionBlob {
     }
     return SessionBlob(mimeType = mimeType, bytes = bytes)
 }
+
+/**
+ * A reply's picture from the web. Without [asking] the computer only looks for the copy it kept, and
+ * asks no site. Hosts before 0.2.4 answer `unknown_method`.
+ */
+suspend fun HostClient.remoteImage(sessionId: String, url: String, asking: Boolean): RemoteImageAnswer {
+    val result = channel.request(
+        "links.image",
+        buildJsonObject {
+            put("sessionId", sessionId)
+            put("url", url)
+            put("ask", buildJsonObject { put("how", if (asking) "click" else "saved") })
+        },
+    )
+    return remoteImageAnswer(result)
+}
+
+suspend fun HostClient.cancelRemoteImage(sessionId: String, url: String) {
+    send(
+        "links.cancelImage",
+        buildJsonObject {
+            put("sessionId", sessionId)
+            put("url", url)
+        },
+    )
+}
+
+internal fun remoteImageAnswer(result: JsonElement?): RemoteImageAnswer = when (result.str("state")) {
+    "saved" -> RemoteImageAnswer.Saved(
+        hash = result.str("hash") ?: throw malformedImageAnswer(),
+        mimeType = result.str("mimeType") ?: throw malformedImageAnswer(),
+        width = result.int("width")?.takeIf { it > 0 },
+        height = result.int("height")?.takeIf { it > 0 },
+    )
+    "failed" -> RemoteImageAnswer.Failed(
+        reason = RemoteImageFailure.entries.firstOrNull { it.code == result.str("reason") }
+            ?: RemoteImageFailure.UNREACHABLE,
+        status = result.int("status"),
+    )
+    "unloaded", "redirected" -> RemoteImageAnswer.Unloaded
+    else -> throw malformedImageAnswer()
+}
+
+private fun malformedImageAnswer() =
+    HostRpcException("internal", "Host returned malformed data for links.image")
 
 // ----------------------------------------------------------------------------
 // Overview 会话产出摘要与 GitHub Star 提示

@@ -612,6 +612,9 @@ class SessionModel(
 
     private val scope = CoroutineScope(SupervisorJob(host.scopeJob) + host.dispatcher)
 
+    /** The pictures on the web that this session's replies show. */
+    internal val webPictures = WebPictures(host.client, ref.sessionId, scope)
+
     private val saved: SessionDraft? = host.readDraft(ref.sessionId)
 
     private val _state = MutableStateFlow(

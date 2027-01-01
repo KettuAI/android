@@ -872,9 +872,20 @@ private fun parseInlineMarkdownDepth(text: String, depth: Int): List<InlineMdNod
             }
         }
 
+        // A picture `![alt](url)` among words is a link named after it, also within a link of its own.
+        if (ch == '!') {
+            val picture = matchMarkdownPicture(text, i)
+            if (picture != null) {
+                flushPlain()
+                out.add(InlineMdNode.Link(picture.words, picture.url))
+                i = picture.endExclusive
+                continue
+            }
+        }
+
         // Markdown link `[label](url)`.
         if (ch == '[') {
-            val link = matchMarkdownLink(text, i)
+            val link = matchPictureLink(text, i) ?: matchMarkdownLink(text, i)
             if (link != null) {
                 flushPlain()
                 out.add(InlineMdNode.Link(link.label, link.url))
@@ -950,9 +961,9 @@ internal fun computeInlineMathVerticalShiftDp(
     return rawShift.coerceIn(-maxShift, maxShift)
 }
 
-private data class CodeSpanMatch(val content: String, val endExclusive: Int)
+internal data class CodeSpanMatch(val content: String, val endExclusive: Int)
 
-private fun matchCodeSpan(text: String, openIndex: Int): CodeSpanMatch? {
+internal fun matchCodeSpan(text: String, openIndex: Int): CodeSpanMatch? {
     val len = text.length
     var tickCount = 0
     while (openIndex + tickCount < len && text[openIndex + tickCount] == '`') {
@@ -1230,15 +1241,46 @@ private fun matchMarkdownLink(text: String, openBracket: Int): LinkMatch? =
     matchLinkWithOptionalLabel(text, openBracket)
         ?.takeIf { it.label.isNotEmpty() || parseThreadRefLink(it.url) != null }
 
+/** A picture as the text writes it, `![alt](url)`. */
+internal class PictureMatch(val alt: String, val url: String, val endExclusive: Int) {
+    /** What to call it where only words go. */
+    val words: String
+        get() = alt.ifEmpty { url.substringBefore('?').substringAfterLast('/').ifEmpty { url } }
+}
+
+internal fun matchMarkdownPicture(text: String, bang: Int): PictureMatch? {
+    if (text.getOrNull(bang) != '!' || text.getOrNull(bang + 1) != '[') return null
+    val link = matchLinkWithOptionalLabel(text, bang + 1) ?: return null
+    return PictureMatch(
+        alt = unescapedMarkdown(link.label).trim(),
+        url = unescapedMarkdown(link.url),
+        endExclusive = link.endExclusive,
+    )
+}
+
+/** A link whose words are a picture, `[![alt](picture)](url)`. */
+private fun matchPictureLink(text: String, openBracket: Int): LinkMatch? {
+    val picture = matchMarkdownPicture(text, openBracket + 1) ?: return null
+    if (text.getOrNull(picture.endExclusive) != ']') return null
+    return matchLinkDestination(text, picture.words, closeBracket = picture.endExclusive)
+}
+
+private val MARKDOWN_ESCAPE = Regex("\\\\([!-/:-@\\[-`{-~])")
+
+private fun unescapedMarkdown(text: String): String =
+    MARKDOWN_ESCAPE.replace(text) { it.groupValues[1] }.replace("&amp;", "&")
+
 private fun matchLinkWithOptionalLabel(text: String, openBracket: Int): LinkMatch? {
-    val len = text.length
     val closeBracket = text.indexOf(']', openBracket + 1)
-    if (closeBracket <= openBracket || closeBracket + 1 >= len || text[closeBracket + 1] != '(') {
-        return null
-    }
+    if (closeBracket <= openBracket) return null
     val label = text.substring(openBracket + 1, closeBracket)
     if (label.contains('\n')) return null
+    return matchLinkDestination(text, label, closeBracket)
+}
 
+private fun matchLinkDestination(text: String, label: String, closeBracket: Int): LinkMatch? {
+    val len = text.length
+    if (closeBracket + 1 >= len || text[closeBracket + 1] != '(') return null
     var pos = closeBracket + 2
     while (pos < len && (text[pos] == ' ' || text[pos] == '\t')) pos++
     if (pos >= len) return null

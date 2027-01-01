@@ -1469,7 +1469,7 @@ fun YouScreen(
                     )
                     SettingsRowDivider()
                     SettingsItemRow(
-                        title = KettuStrings.t("Input"),
+                        title = KettuStrings.t("Conversation and input"),
                         icon = KettuIcon.Keyboard,
                         value = ui.runningSendMode.localizedLabel(),
                         showChevron = true,
@@ -2204,7 +2204,7 @@ private fun InputSettingsSubScreen(
     val deviceWord = if (KettuStrings.isChinese()) "设备" else "device"
 
     SettingsLazyPage(
-        title = KettuStrings.t("Input"),
+        title = KettuStrings.t("Conversation and input"),
         onBack = onBack,
     ) {
             item(key = "input_keyboard") {
@@ -2251,6 +2251,22 @@ private fun InputSettingsSubScreen(
                             }
                         },
                         onClick = { app.setRunningSendMode(RunningSendMode.STEER) },
+                    )
+                }
+            }
+
+            item(key = "input_pictures") {
+                SettingsGroupSection(
+                    header = KettuStrings.t("Pictures in replies"),
+                    footer = KettuStrings.t(
+                        "When off, Kettu asks first if a picture's address seems to carry a key or a long piece of text. When on, every picture is shown without asking.",
+                    ),
+                ) {
+                    SettingsToggleRow(
+                        title = KettuStrings.t("Show risky pictures too"),
+                        icon = KettuIcon.Image,
+                        checked = ui.showsRiskyPictures,
+                        onCheckedChange = { app.setShowsRiskyPictures(it) },
                     )
                 }
             }

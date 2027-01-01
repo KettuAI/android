@@ -125,6 +125,7 @@ import sh.kettu.android.ui.common.ShellCommandAction
 import sh.kettu.android.ui.common.SiteIconBadge
 import sh.kettu.android.ui.common.SiteIconRegistry
 import sh.kettu.android.ui.common.ModalBottomSheet
+import sh.kettu.android.ui.common.webPicturesOf
 import sh.kettu.android.ui.genui.GenUiActionRow
 import sh.kettu.android.ui.marketplace.MarketIconTile
 import sh.kettu.android.ui.bots.botWorkPermission
@@ -2298,6 +2299,23 @@ internal fun AgentReplyBlock(
         )
     }
 
+    val pictureAddresses = remember(entry.markdown, entry.streaming) {
+        if (entry.streaming) emptyList() else webPicturesOf(entry.markdown).map { it.address }
+    }
+    val latestOnLinkClick by rememberUpdatedState(onLinkClick)
+    val webPictures = remember(sessionModel, sessionId, hostOnline, entry.streaming, pictureAddresses) {
+        WebPictureScope(
+            host = host,
+            sessionId = sessionId,
+            pictures = sessionModel.webPictures,
+            isOnline = hostOnline,
+            writing = entry.streaming,
+            addresses = pictureAddresses,
+            openLink = { latestOnLinkClick(it) },
+            openImage = { image, bytes -> latestOnOpenImage(image, bytes) },
+        )
+    }
+
     val githubRefs = remember(entry.markdown) { extractGitHubReferences(entry.markdown) }
     val pluginLinkMatches = remember(entry.markdown, hostState.pluginRefSources, githubRefs) {
         extractPluginLinkMatches(
@@ -2323,6 +2341,7 @@ internal fun AgentReplyBlock(
                     onShellCommand = onShellCommand,
                     streaming = entry.streaming,
                     galleryMedia = galleryMedia,
+                    webPictures = { WebPicturesView(it, webPictures) },
                 )
             }
         }

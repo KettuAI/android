@@ -1285,6 +1285,7 @@ fun SessionScreen(
             expandedTools = expandedTools,
             picked = picked,
             preloadedFullBytes = preloadedBytes,
+            webPictures = sessionModel.webPictures::shownIn,
             loadBytes = { item ->
                 loadConversationImageBytes(
                     host = host,

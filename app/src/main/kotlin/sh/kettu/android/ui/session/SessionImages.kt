@@ -12,6 +12,7 @@ import sh.kettu.android.ui.common.ViewerImage
 import sh.kettu.android.ui.common.loadRemoteMediaImageBytes
 import sh.kettu.kit.client.blob
 import sh.kettu.kit.client.readAttachment
+import sh.kettu.kit.model.AgentEntry
 import sh.kettu.kit.model.Attachment
 import sh.kettu.kit.model.ContentRef
 import sh.kettu.kit.model.FilePath
@@ -100,6 +101,17 @@ internal sealed class ConversationImage {
 
         override fun previewBytes(): ByteArray? = null
     }
+
+    /** A picture from the web that a reply shows, by the copy the computer keeps with the session. */
+    data class Web(
+        val hash: String,
+        override val mimeType: String?,
+        override val title: String?,
+    ) : ConversationImage() {
+        override val stableKey: String get() = "web:$hash"
+
+        override fun previewBytes(): ByteArray? = null
+    }
 }
 
 /**
@@ -185,6 +197,7 @@ internal fun decodeBase64Payload(raw: String?): ByteArray? {
 internal fun conversationImages(
     entries: List<ThreadEntry>,
     expandedTools: Map<String, ToolEntry>,
+    webPictures: (AgentEntry) -> List<ConversationImage.Web> = { emptyList() },
 ): List<ConversationImage> = buildList {
     for (entry in entries) {
         when (entry) {
@@ -216,6 +229,7 @@ internal fun conversationImages(
                         )
                     }
                 }
+                addAll(webPictures(entry.entry))
                 entry.entry.attachments.forEach { ref ->
                     when (ref) {
                         is ContentRef.Image -> add(ConversationImage.Inline(ref))
@@ -250,9 +264,10 @@ internal fun buildViewerGallery(
     expandedTools: Map<String, ToolEntry>,
     picked: ConversationImage,
     preloadedFullBytes: ByteArray?,
+    webPictures: (AgentEntry) -> List<ConversationImage.Web> = { emptyList() },
     loadBytes: suspend (ConversationImage) -> ByteArray,
 ): Pair<List<ViewerImage>, Int> {
-    val all = conversationImages(entries, expandedTools)
+    val all = conversationImages(entries, expandedTools, webPictures)
     val match = all.indexOfFirst { it.stableKey == picked.stableKey }
     val shown = if (match >= 0) all else listOf(picked)
     val startIndex = match.coerceAtLeast(0)
@@ -488,6 +503,10 @@ internal suspend fun loadConversationImageBytes(
                 throw IllegalStateException(KettuStrings.t("The picture has no content"))
             }
         }
+    }
+    is ConversationImage.Web -> {
+        val key = imageBlobCacheKey(host.id, sessionId, image.hash)
+        cache.get(key) ?: host.client.blob(sessionId, image.hash).bytes.also { cache.put(key, it) }
     }
     is ConversationImage.Attached -> {
         val att = image.attachment
