@@ -1060,9 +1060,7 @@ fun ModelProviderDetailScreen(
                                         val meta = buildList {
                                             if (model.displayName != model.id) add(model.id)
                                             model.contextWindow?.takeIf { it > 0 }?.let { add(ProviderFormat.contextTokens(it)) }
-                                            model.price?.let { pr ->
-                                                add("${ProviderFormat.compactPriceAmount(pr.input, pr.currency)} / ${ProviderFormat.compactPriceAmount(pr.output, pr.currency)}")
-                                            }
+                                            ProviderFormat.inlineModelPrice(model.price)?.let { add(it) }
                                             if (model.source == ProviderModelSource.CUSTOM) add(KettuStrings.t("Custom"))
                                         }.joinToString(" · ")
                                         if (meta.isNotBlank()) {

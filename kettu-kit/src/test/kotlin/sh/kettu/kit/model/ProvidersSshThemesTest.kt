@@ -85,6 +85,43 @@ class ProvidersSshThemesTest {
         assertEquals("128K", ProviderFormat.contextTokens(128_000))
         assertEquals("1M", ProviderFormat.contextTokens(1_000_000))
         assertEquals("¥2", ProviderFormat.compactPriceAmount(2.0, "CNY"))
+        assertEquals("¥2 / ¥8", ProviderFormat.inlineModelPrice(provider.models[0].price))
+        assertNull(ProviderFormat.inlineModelPrice(provider.models[1].price))
+    }
+
+    private fun decodedPrice(input: Double, output: Double, currency: String = "USD"): ModelPrice {
+        val raw = """{"id":"m","price":{"currency":"$currency","input":$input,"output":$output}}"""
+        val model = ModelJson.decodeFromJsonElement<ProviderModel>(KettuJson.parseToJsonElement(raw))
+        return requireNotNull(model.price)
+    }
+
+    @Test
+    fun `decoded model prices retain fractional precision without scientific notation`() {
+        assertEquals("$1.25 / $112.5", ProviderFormat.inlineModelPrice(decodedPrice(1.25, 112.5)))
+        assertEquals("$3.75 / $18.75", ProviderFormat.inlineModelPrice(decodedPrice(3.75, 18.75)))
+        assertEquals("$0.125 / $2", ProviderFormat.inlineModelPrice(decodedPrice(0.125, 1.999)))
+        assertEquals("$12.5 / $2.19", ProviderFormat.inlineModelPrice(decodedPrice(12.5, 2.19)))
+        assertEquals("$0.0001 / $1", ProviderFormat.inlineModelPrice(decodedPrice(0.0001, 0.99995)))
+        assertEquals("1.25 CHF / 10 CHF", ProviderFormat.inlineModelPrice(decodedPrice(1.25, 10.0, " chf ")))
+    }
+
+    @Test
+    fun `decoded prices round the original double and preserve zero and large amounts`() {
+        assertEquals("$1.13 / $2.67", ProviderFormat.inlineModelPrice(decodedPrice(1.125, 2.675)))
+        assertEquals("$0 / $0", ProviderFormat.inlineModelPrice(decodedPrice(0.0, -0.0)))
+        assertEquals("$0 / $3000000000", ProviderFormat.inlineModelPrice(decodedPrice(0.00001, 3_000_000_000.0)))
+    }
+
+    @Test
+    fun `an invalid model price on either side suppresses the entire pair`() {
+        assertNull(ProviderFormat.inlineModelPrice(decodedPrice(-1.0, 10.0)))
+        assertNull(ProviderFormat.inlineModelPrice(decodedPrice(1.25, -1.0)))
+        assertNull(ProviderFormat.inlineModelPrice(decodedPrice(-1.0, -1.0)))
+        for (invalid in listOf(-1.0, Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY)) {
+            assertEquals("", ProviderFormat.compactPriceAmount(invalid, "USD"))
+            assertNull(ProviderFormat.inlineModelPrice(ModelPrice("USD", invalid, 10.0)))
+            assertNull(ProviderFormat.inlineModelPrice(ModelPrice("USD", 1.25, invalid)))
+        }
     }
 
     @Test

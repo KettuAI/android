@@ -882,12 +882,17 @@ object ProviderFormat {
     fun compactPriceAmount(amount: Double, currency: String): String {
         if (!amount.isFinite() || amount < 0) return ""
         // Match desktop toFixed by rounding the exact Double, including at decimal ties.
-        val number = BigDecimal(amount)
-            .setScale(if (amount < 1) 4 else 2, RoundingMode.HALF_UP)
-            .stripTrailingZeros()
-            .toPlainString()
+        val rounded = BigDecimal(amount).setScale(if (amount < 1) 4 else 2, RoundingMode.HALF_UP)
+        val number = if (rounded.signum() == 0) "0" else rounded.stripTrailingZeros().toPlainString()
         val sym = currencySymbol(currency)
         return if (sym != null) "$sym$number" else "$number ${currency.trim().uppercase(Locale.ROOT)}"
+    }
+
+    fun inlineModelPrice(price: ModelPrice?): String? {
+        if (price == null) return null
+        val input = compactPriceAmount(price.input, price.currency)
+        val output = compactPriceAmount(price.output, price.currency)
+        return if (input.isEmpty() || output.isEmpty()) null else "$input / $output"
     }
 
     fun balance(balance: HostProviderBalance?): String? {
