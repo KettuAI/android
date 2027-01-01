@@ -976,12 +976,44 @@ class HomeProjectsCompletenessTest {
             ),
         )
 
-        // Pinned bucket order retains only active registered projects.
+        // Pinned bucket order retains only active registered projects and ignores foreign host prefixes.
         assertEquals(
             listOf("/work/b", "/work/a"),
             filterPinnedHostProjectOrder(
                 hostId = hostId,
-                finalIds = listOf("h1/__none__", "h1//work/b", "h1//work/archived", "h1//work/unregistered", "h1//work/a/"),
+                finalIds = listOf("other//work/a", "h1/__none__", "h1//work/b", "h1//work/archived", "h1//work/unregistered", "h1//work/a/"),
+                projects = projects,
+            ),
+        )
+
+        // Out-of-range indices and foreign host IDs are rejected safely without throwing.
+        assertNull(
+            resolveHostProjectMove(
+                hostId = hostId,
+                fromIndex = -1,
+                toIndex = 0,
+                initialIds = listOf("h1//work/a"),
+                finalIds = listOf("h1//work/a"),
+                projects = projects,
+            ),
+        )
+        assertNull(
+            resolveHostProjectMove(
+                hostId = hostId,
+                fromIndex = 0,
+                toIndex = 5,
+                initialIds = listOf("h1//work/a"),
+                finalIds = listOf("h1//work/a"),
+                projects = projects,
+            ),
+        )
+        assertNull(
+            resolveHostProjectMove(
+                hostId = hostId,
+                fromIndex = 0,
+                toIndex = 0,
+                initialIds = listOf("other//work/a"),
+                finalIds = listOf("other//work/a"),
                 projects = projects,
             ),
         )
@@ -1372,5 +1404,109 @@ class HomeProjectsCompletenessTest {
         assertEquals(1, state.cachedPermissionCount(inProject = "/work/app/packages/registered-child"))
         assertEquals(1, state.cachedPermissionCount(inProject = """C:\Work\WinApp"""))
         assertEquals(1, state.cachedPermissionCount(inProject = "/work/other/"))
+    }
+
+    @Test
+    fun `Home rows, archivedCount, permissionCount, and ProjectPage target agree across active-archived collisions`() {
+        val h = host("ParityBox", 17)
+        try {
+            fun waitingSession(
+                id: String,
+                projectPath: String,
+                projectOwner: String? = null,
+            ): SessionSummary = KettuJson.decodeFromJsonElement(
+                buildJsonObject {
+                    put("id", id)
+                    put("agentId", "codex")
+                    put("projectPath", projectPath)
+                    if (projectOwner != null) put("projectOwner", projectOwner)
+                    put("status", "ready")
+                    put("permissionCount", 1)
+                    put("attention", "permission")
+                    put("createdAt", 1_000.0)
+                    put("updatedAt", 2_000.0)
+                },
+            )
+
+            val activeParent = Project(
+                path = "/work/a",
+                name = "Parent A",
+                repositories = listOf(
+                    ProjectRepository(path = "/work/b", name = "b", source = "discovered", git = true),
+                    ProjectRepository(path = "/work/child", name = "child", source = "discovered", git = true),
+                ),
+            )
+            val activeChild = Project(path = "/work/child", name = "Child")
+            val archivedB = Project(
+                path = "/work/b",
+                name = "Archived B",
+                folders = listOf("/work/b", "/work/shared"),
+                archivedAt = 1_000.0,
+            )
+            val archivedStandalone = Project(path = "/work/c", name = "Archived C", archivedAt = 1_500.0)
+            // Duplicate normalized path where archived entry precedes active entry.
+            val archivedDuplicateA = Project(path = "/work/a/", name = "Stale Archived A", archivedAt = 900.0)
+
+            val waitingActiveOwnerOverArchivedPath = waitingSession(
+                id = "w-owner-a",
+                projectPath = "/work/c",
+                projectOwner = "/work/a",
+            )
+            val waitingPromotedShared = waitingSession(
+                id = "w-shared",
+                projectPath = "/work/shared",
+            )
+            val archivedInChild = session("arch-child", "/work/child", archivedAt = 3_000.0)
+            val archivedInPromoted = session("arch-shared", "/work/shared", archivedAt = 3_100.0)
+
+            val state = HostUiState(
+                id = h.id,
+                name = h.knownHost.name,
+                linkVisual = HostLinkVisual.Online,
+                projects = listOf(archivedDuplicateA, archivedB, archivedStandalone, activeParent, activeChild),
+                sessions = listOf(
+                    waitingActiveOwnerOverArchivedPath,
+                    waitingPromotedShared,
+                    archivedInChild,
+                    archivedInPromoted,
+                ),
+                loaded = true,
+            )
+
+            val rows = HomeProject.rowsForHost(h, state)
+            val rowA = rows.first { it.project?.path == "/work/a" }
+            val rowChild = rows.first { it.project?.path == "/work/child" }
+
+            // Both waiting sessions land in active /work/a — no archived /work/b or /work/c fallback row is created.
+            assertEquals(setOf("w-owner-a", "w-shared"), rowA.nodes.mapNotNull { it.session?.id }.toSet())
+            assertTrue(rows.none { it.project?.path == "/work/b" || it.project?.path == "/work/c" })
+            assertEquals(2, state.cachedPermissionCount(inProject = "/work/a"))
+            assertEquals(0, state.cachedPermissionCount(inProject = "/work/child"))
+
+            // archivedCount on Parent A excludes Child's archived session, matching ArchivedSessionsModel.filter 1:1.
+            assertEquals(1, rowA.archivedCount)
+            assertEquals(1, rowChild.archivedCount)
+            assertEquals(
+                rowA.archivedCount,
+                ArchivedSessionsModel.filter(
+                    sessions = state.archivedSessions,
+                    project = ArchivedProjectFilter.Project("/work/a"),
+                    agentId = null,
+                    query = "",
+                    projectName = { state.projectName(it) },
+                    agentName = { state.agentName(it) },
+                    ownerIndex = state.projectOwnerIndex,
+                ).size,
+            )
+
+            // resolveProjectPageTarget prefers active /work/a over archivedDuplicateA (/work/a/).
+            val targetA = resolveProjectPageTarget(h, state, rows, "/work/a/")
+            assertEquals("/work/a", targetA.registeredProject?.path)
+            assertNull(targetA.registeredProject?.archivedAt)
+            assertTrue(targetA.canArchiveProject)
+            assertTrue(targetA.canStartSession)
+        } finally {
+            h.stop()
+        }
     }
 }

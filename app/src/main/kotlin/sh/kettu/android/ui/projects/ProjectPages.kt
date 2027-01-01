@@ -176,6 +176,8 @@ import sh.kettu.kit.client.cancelTask
 import sh.kettu.kit.client.gitStatus
 import sh.kettu.kit.client.setWorktreeSettings
 import sh.kettu.kit.client.worktreeSettings
+import sh.kettu.kit.model.ArchivedProjectFilter
+import sh.kettu.kit.model.ArchivedSessionsModel
 import sh.kettu.kit.model.BotView
 import sh.kettu.kit.model.GitStatus
 import sh.kettu.kit.model.KettuThemeBackgroundRegion
@@ -257,9 +259,10 @@ internal fun resolveProjectPageTarget(
     val registeredProject = if (targetKey == null) {
         null
     } else {
-        hostState.projects.firstOrNull {
+        val matches = hostState.projects.filter {
             it.path == activePath || normalizeProjectPathKey(it.path) == targetKey
         }
+        matches.firstOrNull { it.archivedAt == null } ?: matches.firstOrNull()
     }
     val matchedHomeProject = if (activePath == null) {
         hostProjects.firstOrNull { it.project == null }
@@ -450,16 +453,16 @@ fun ProjectPageScreen(
         )
     }
 
-    val archivedCount = remember(hostState.archivedSessions, activePath, displayProject, currentItem) {
+    val archivedCount = remember(hostState.archivedSessions, hostState.projectOwnerIndex, activePath, displayProject, currentItem) {
+        val currentPath = activePath
         when {
-            activePath == null -> hostState.archivedSessions.count { it.scratch }
+            currentPath == null -> hostState.archivedSessions.count { it.scratch }
             displayProject != null -> currentItem.archivedCount
-            else -> hostState.archivedSessions.count { s ->
-                !s.scratch && (
-                    sameProjectPathTarget(s.projectPath, activePath) ||
-                        sameProjectPathTarget(s.projectOwner, activePath)
-                    )
-            }
+            else -> ArchivedSessionsModel.countForProject(
+                sessions = hostState.archivedSessions,
+                project = ArchivedProjectFilter.Project(currentPath),
+                ownerIndex = hostState.projectOwnerIndex,
+            )
         }
     }
 
@@ -1300,7 +1303,8 @@ private fun ProjectTopBar(
     var sortMenuOpen by remember { mutableStateOf(false) }
     var pinPlacesOpen by remember { mutableStateOf(false) }
     val hasMoreMenu = pinSpec != null || canSortOnHost || project != null
-    LaunchedEffect(activePath, hasMoreMenu, canSortOnHost, pinSpec != null) {
+    LaunchedEffect(activePath, hasTitleMenu, hasMoreMenu, canSortOnHost, pinSpec != null) {
+        if (!hasTitleMenu && switcherMenuOpen) onSwitcherMenuChange(false)
         if (!hasMoreMenu && moreMenuOpen) onMoreMenuChange(false)
         if (!canSortOnHost && sortMenuOpen) sortMenuOpen = false
         if (pinSpec == null && pinPlacesOpen) pinPlacesOpen = false

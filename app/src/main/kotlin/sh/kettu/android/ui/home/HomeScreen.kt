@@ -656,13 +656,15 @@ fun HomeScreen(
     }
     val onOpenProjectPanel: (HomeProject, SessionPanelKind) -> Unit = remember(onNavigate) {
         { item: HomeProject, kind: SessionPanelKind ->
-            val sid = item.panelSession?.id
-            if (sid != null) {
-                onNavigate(AppRoute.SessionPanel(SessionRef(item.host.id, sid), kind))
-            } else if (item.project != null && (kind == SessionPanelKind.Files || kind == SessionPanelKind.Changes)) {
-                onNavigate(AppRoute.ProjectPanel(item.host.id, item.project.path, kind))
-            } else if (item.project != null) {
-                onNavigate(AppRoute.Project(item.host.id, item.project.path))
+            if (item.canManageRegisteredProject) {
+                val sid = item.panelSession?.id
+                if (sid != null) {
+                    onNavigate(AppRoute.SessionPanel(SessionRef(item.host.id, sid), kind))
+                } else if (item.project != null && (kind == SessionPanelKind.Files || kind == SessionPanelKind.Changes)) {
+                    onNavigate(AppRoute.ProjectPanel(item.host.id, item.project.path, kind))
+                } else if (item.project != null) {
+                    onNavigate(AppRoute.Project(item.host.id, item.project.path))
+                }
             }
         }
     }

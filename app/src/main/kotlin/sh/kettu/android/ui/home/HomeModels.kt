@@ -23,6 +23,8 @@ import sh.kettu.android.ui.common.LazyListKeyUtils
 import sh.kettu.android.ui.common.ProjectIconMark
 import sh.kettu.android.ui.common.SegmentStepState
 import sh.kettu.android.ui.common.kettuRaised
+import sh.kettu.kit.model.ArchivedProjectFilter
+import sh.kettu.kit.model.ArchivedSessionsModel
 import sh.kettu.kit.model.BotView
 import sh.kettu.kit.model.HOME_TREE_ROWS_SHOWN
 import sh.kettu.kit.model.HomeSortableProject
@@ -206,20 +208,18 @@ internal data class HomeProject(
         )
     }
 
-    /** Archived session count for this project (or No project). */
+    /** Archived session count for this project (or No project), matching ArchivedSessionsModel 1:1. */
     val archivedCount: Int by lazy(LazyThreadSafetyMode.PUBLICATION) {
         val currentProject = project
-        if (currentProject == null) {
-            hostState.archivedSessions.count { it.scratch }
-        } else {
-            val ownedKeys = projectOwnedNormalizedPathKeys(currentProject)
-            hostState.archivedSessions.count { s ->
-                !s.scratch && (
-                    normalizeProjectPathKey(s.projectPath) in ownedKeys ||
-                        (s.projectOwner?.let { normalizeProjectPathKey(it) in ownedKeys } == true)
-                    )
-            }
-        }
+        ArchivedSessionsModel.countForProject(
+            sessions = hostState.archivedSessions,
+            project = if (currentProject == null) {
+                ArchivedProjectFilter.NoProject
+            } else {
+                ArchivedProjectFilter.Project(currentProject.path)
+            },
+            ownerIndex = hostState.projectOwnerIndex,
+        )
     }
 
     /** Per-project (or No project) session sort saved on the host. */
@@ -380,46 +380,18 @@ internal data class HomeProject(
                 state.projects.filter { it.archivedAt == null },
             ) { normalizeProjectPathKey(it.path).ifEmpty { it.path } }
 
-            // Map every normalized folder path to its owning active project's primary path:
-            // primary paths take precedence, followed by explicit extra folders, then discovered repos.
-            val ownerByNormPath = HashMap<String, String>(activeProjects.size * 2)
+            val activeByKey = HashMap<String, Project>(activeProjects.size * 2)
             for (project in activeProjects) {
-                val key = normalizeProjectPathKey(project.path)
-                if (key.isNotEmpty()) ownerByNormPath[key] = project.path
+                val key = normalizeProjectPathKey(project.path).ifEmpty { project.path }
+                activeByKey.putIfAbsent(key, project)
             }
-            for (project in activeProjects) {
-                for (folder in project.folders.orEmpty()) {
-                    val key = normalizeProjectPathKey(folder)
-                    if (key.isNotEmpty()) ownerByNormPath.putIfAbsent(key, project.path)
-                }
+            val archivedByKey = HashMap<String, Project>()
+            for (project in state.projects) {
+                if (project.archivedAt == null) continue
+                val key = normalizeProjectPathKey(project.path).ifEmpty { project.path }
+                if (key.isNotEmpty()) archivedByKey.putIfAbsent(key, project)
             }
-            for (project in activeProjects) {
-                for (repo in project.repositories.orEmpty()) {
-                    val key = normalizeProjectPathKey(repo.path)
-                    if (key.isNotEmpty()) ownerByNormPath.putIfAbsent(key, project.path)
-                }
-            }
-
-            // Retain metadata for archived projects so live unarchived sessions still resolve their name/icon.
-            // Primary paths take precedence, followed by explicit extra folders, then discovered repos.
-            val archivedProjects = state.projects.filter { it.archivedAt != null }
-            val archivedByNormPath = HashMap<String, Project>(archivedProjects.size * 2)
-            for (project in archivedProjects) {
-                val key = normalizeProjectPathKey(project.path)
-                if (key.isNotEmpty()) archivedByNormPath.putIfAbsent(key, project)
-            }
-            for (project in archivedProjects) {
-                for (folder in project.folders.orEmpty()) {
-                    val fKey = normalizeProjectPathKey(folder)
-                    if (fKey.isNotEmpty()) archivedByNormPath.putIfAbsent(fKey, project)
-                }
-            }
-            for (project in archivedProjects) {
-                for (repo in project.repositories.orEmpty()) {
-                    val rKey = normalizeProjectPathKey(repo.path)
-                    if (rKey.isNotEmpty()) archivedByNormPath.putIfAbsent(rKey, project)
-                }
-            }
+            val ownerIndex = state.projectOwnerIndex
 
             val byPath = HashMap<String, MutableList<HomeNode>>()
             val unmatchedByNormKey = LinkedHashMap<String, Pair<String, MutableList<HomeNode>>>()
@@ -429,26 +401,21 @@ internal data class HomeProject(
                     scratch.add(node)
                     continue
                 }
-                val normPath = normalizeProjectPathKey(node.projectPath)
-                val normOwner = node.projectOwner?.let { normalizeProjectPathKey(it) }.orEmpty()
-                val ownerPrimaryPath = ownerByNormPath[normPath] ?: ownerByNormPath[normOwner]
-                if (ownerPrimaryPath != null) {
-                    byPath.getOrPut(ownerPrimaryPath) { mutableListOf() }.add(node)
+                val resolved = ownerIndex.resolveSessionBucket(node.projectPath, node.projectOwner)
+                val activeProject = if (resolved.isCanonicalOwner && !resolved.isArchivedOwner) {
+                    activeByKey[resolved.key]
                 } else {
-                    val archivedMatch = archivedByNormPath[normPath] ?: archivedByNormPath[normOwner]
-                    val preferredRaw = archivedMatch?.path
-                        ?: node.projectOwner?.takeIf { it.isNotBlank() }
-                        ?: node.projectPath.takeIf { it.isNotBlank() }
-                    val fallbackNormKey = archivedMatch?.path?.let(::normalizeProjectPathKey)?.takeIf { it.isNotEmpty() }
-                        ?: normOwner.ifEmpty { normPath }
-                    if (preferredRaw != null && fallbackNormKey.isNotEmpty()) {
-                        val bucket = unmatchedByNormKey.getOrPut(fallbackNormKey) {
-                            preferredRaw to mutableListOf()
-                        }
-                        bucket.second.add(node)
-                    } else {
-                        scratch.add(node)
+                    null
+                }
+                if (activeProject != null) {
+                    byPath.getOrPut(activeProject.path) { mutableListOf() }.add(node)
+                } else if (resolved.representativePath.isNotBlank() && resolved.key.isNotEmpty()) {
+                    val bucket = unmatchedByNormKey.getOrPut(resolved.key) {
+                        resolved.representativePath to mutableListOf()
                     }
+                    bucket.second.add(node)
+                } else {
+                    scratch.add(node)
                 }
             }
 
@@ -505,7 +472,7 @@ internal data class HomeProject(
                 val fallbacks = unmatchedByNormKey.entries.map { (normKey, entry) ->
                     val (rawPath, nodes) = entry
                     val sortedNodes = nodes.sortedWith(latestFirst)
-                    val archivedMatch = archivedByNormPath[normKey]
+                    val archivedMatch = archivedByKey[normKey]
                     val fallbackProject = if (archivedMatch != null) {
                         archivedMatch.copy(archivedAt = null)
                     } else {
@@ -558,9 +525,6 @@ internal data class HomeProject(
  */
 internal fun normalizeProjectPathKey(path: String): String =
     HostFolderPath.normalizeProjectPathKey(path)
-
-private fun projectOwnedNormalizedPathKeys(project: Project): Set<String> =
-    HostFolderPath.projectOwnedPathKeys(project)
 
 internal fun isHomeProjectInDragBucket(
     item: HomeProject,
@@ -654,6 +618,7 @@ internal fun filterPinnedHostProjectOrder(
         if (key.isNotEmpty()) activeByKey.putIfAbsent(key, p.path)
     }
     return finalIds.mapNotNull { id ->
+        if (!id.startsWith(prefix)) return@mapNotNull null
         val raw = id.removePrefix(prefix)
         if (raw.isEmpty() || raw == "__none__" || raw == ":none") return@mapNotNull null
         activeByKey[normalizeProjectPathKey(raw)]
@@ -672,6 +637,7 @@ internal fun resolveHostProjectMove(
     finalIds: List<String>,
     projects: List<Project>,
 ): HostProjectMove? {
+    if (fromIndex !in initialIds.indices || toIndex !in finalIds.indices) return null
     val prefix = "$hostId/"
     val activeByKey = HashMap<String, String>(projects.size * 2)
     for (p in projects) {
@@ -679,11 +645,14 @@ internal fun resolveHostProjectMove(
         val key = normalizeProjectPathKey(p.path)
         if (key.isNotEmpty()) activeByKey.putIfAbsent(key, p.path)
     }
-    val movedRaw = initialIds.getOrNull(fromIndex)?.removePrefix(prefix) ?: return null
+    val movedId = initialIds[fromIndex]
+    if (!movedId.startsWith(prefix)) return null
+    val movedRaw = movedId.removePrefix(prefix)
     if (movedRaw.isEmpty() || movedRaw == "__none__" || movedRaw == ":none") return null
     val movedPath = activeByKey[normalizeProjectPathKey(movedRaw)] ?: return null
     val beforePath = finalIds.drop(toIndex + 1)
         .asSequence()
+        .filter { it.startsWith(prefix) }
         .map { it.removePrefix(prefix) }
         .filter { it.isNotEmpty() && it != "__none__" && it != ":none" }
         .mapNotNull { activeByKey[normalizeProjectPathKey(it)] }

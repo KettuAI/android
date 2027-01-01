@@ -552,18 +552,19 @@ data class HostUiState(
     fun waitingBotWorkCount(botId: String): Int =
         waitingBotWorkSessions.count { it.bot?.botId == botId }
 
+    /** Lazily cached project ownership index shared across Home, permission badges, and archives. */
+    val projectOwnerIndex: HostFolderPath.ProjectOwnerIndex by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        HostFolderPath.ProjectOwnerIndex.from(projects)
+    }
+
     /**
      * Count of non-archived sessions waiting for user permission on this host, optionally
      * scoped to a single project or to No project (scratch) sessions.
      */
     fun cachedPermissionCount(inProject: String? = null, noProjectOnly: Boolean = false): Int {
-        val ownerIndex = if (!noProjectOnly && inProject != null) {
-            HostFolderPath.ProjectOwnerIndex.from(projects)
-        } else {
-            null
-        }
-        val targetKey = if (ownerIndex != null && inProject != null) {
-            ownerIndex.resolveTargetKey(inProject)
+        val useProjectScope = !noProjectOnly && inProject != null
+        val targetKey = if (useProjectScope) {
+            projectOwnerIndex.resolveTargetKey(inProject)
         } else {
             ""
         }
@@ -573,7 +574,7 @@ data class HostUiState(
                 (s.permissionCount > 0 || s.attention == SessionAttention.PERMISSION) &&
                 when {
                     noProjectOnly -> s.scratch
-                    ownerIndex != null -> !s.scratch && ownerIndex.resolveSessionKey(
+                    useProjectScope -> !s.scratch && projectOwnerIndex.resolveSessionKey(
                         projectPath = s.projectPath,
                         projectOwner = s.projectOwner,
                     ) == targetKey
@@ -587,13 +588,9 @@ data class HostUiState(
         projectPath: String?,
         scratchOnly: Boolean = false,
     ): Pair<List<String>, List<String>> {
-        val ownerIndex = if (!scratchOnly && projectPath != null) {
-            HostFolderPath.ProjectOwnerIndex.from(projects)
-        } else {
-            null
-        }
-        val targetKey = if (ownerIndex != null && projectPath != null) {
-            ownerIndex.resolveTargetKey(projectPath)
+        val useProjectScope = !scratchOnly && projectPath != null
+        val targetKey = if (useProjectScope) {
+            projectOwnerIndex.resolveTargetKey(projectPath)
         } else {
             ""
         }
@@ -603,7 +600,7 @@ data class HostUiState(
                 s.attention == SessionAttention.UNREAD &&
                 when {
                     scratchOnly -> s.scratch
-                    ownerIndex != null -> !s.scratch && ownerIndex.resolveSessionKey(
+                    useProjectScope -> !s.scratch && projectOwnerIndex.resolveSessionKey(
                         projectPath = s.projectPath,
                         projectOwner = s.projectOwner,
                     ) == targetKey
@@ -613,8 +610,8 @@ data class HostUiState(
         val unreadTaskIds = if (scratchOnly) emptyList() else tasks.filter { t ->
             t.archivedAt == null &&
                 t.unread &&
-                ownerIndex != null &&
-                ownerIndex.resolveSessionKey(t.projectPath, projectOwner = null) == targetKey
+                useProjectScope &&
+                projectOwnerIndex.resolveSessionKey(t.projectPath, projectOwner = null) == targetKey
         }.map { it.id }
         return unreadSessionIds to unreadTaskIds
     }

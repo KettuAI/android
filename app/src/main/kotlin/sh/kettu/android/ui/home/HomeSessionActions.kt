@@ -863,9 +863,11 @@ internal fun ArchiveProjectConfirmDialog(
     // dismiss it automatically. Keep an in-flight archive composed so its success callback runs.
     val archivedExternally = remember(hostState.projects, project.path) {
         val targetKey = normalizeProjectPathKey(project.path)
-        hostState.projects.firstOrNull {
+        val matches = hostState.projects.filter {
             it.path == project.path || (targetKey.isNotEmpty() && normalizeProjectPathKey(it.path) == targetKey)
-        }?.archivedAt != null
+        }
+        val resolved = matches.firstOrNull { it.archivedAt == null } ?: matches.firstOrNull()
+        resolved?.archivedAt != null
     }
     LaunchedEffect(archivedExternally, working) {
         if (archivedExternally && !working) onDismiss()

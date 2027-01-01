@@ -145,4 +145,89 @@ class HostFolderPathTest {
         )
         assertEquals(true, details.drives)
     }
+
+    @Test
+    fun `normalizeProjectPathKey handles POSIX, ASCII drive, backslash UNC, and forward UNC consistently`() {
+        // POSIX preserves case and collapses trailing slashes to root.
+        assertEquals("", HostFolderPath.normalizeProjectPathKey("   "))
+        assertEquals("/", HostFolderPath.normalizeProjectPathKey("/"))
+        assertEquals("/", HostFolderPath.normalizeProjectPathKey("///"))
+        assertEquals("/Work/App", HostFolderPath.normalizeProjectPathKey("/Work/App/"))
+
+        // Windows ASCII drive letters lowercase and normalize separators.
+        assertEquals("c:/", HostFolderPath.normalizeProjectPathKey("C:"))
+        assertEquals("c:/", HostFolderPath.normalizeProjectPathKey("""C:\"""))
+        assertEquals("c:/users/dev/app", HostFolderPath.normalizeProjectPathKey("""C:\Users\Dev\App\"""))
+        assertEquals("c:/users/dev/app", HostFolderPath.normalizeProjectPathKey("c:/users/dev/app/"))
+
+        // Non-ASCII leading letter with colon is not treated as a Windows drive.
+        assertEquals("é:/Work/App", HostFolderPath.normalizeProjectPathKey("é:/Work/App/"))
+
+        // Both backslash and forward-slash UNC normalize identically and bare \\ does not collide with /.
+        assertEquals("//server/share/repo", HostFolderPath.normalizeProjectPathKey("""\\Server\Share\Repo\"""))
+        assertEquals("//server/share/repo", HostFolderPath.normalizeProjectPathKey("//Server/Share/Repo/"))
+        assertEquals("//", HostFolderPath.normalizeProjectPathKey("""\\"""))
+        assertFalse(HostFolderPath.normalizeProjectPathKey("""\\""") == HostFolderPath.normalizeProjectPathKey("/"))
+    }
+
+    @Test
+    fun `ProjectOwnerIndex enforces active-first precedence and idempotent canonical promotion`() {
+        val activeParent = Project(
+            path = "/work/app",
+            name = "App",
+            folders = listOf("/work/app", "/work/app-extra"),
+            repositories = listOf(
+                ProjectRepository(path = "/work/app/sub", name = "sub", source = "discovered", git = true),
+                ProjectRepository(path = "/work/app/child", name = "child", source = "discovered", git = true),
+            ),
+        )
+        val activeChild = Project(path = "/work/app/child", name = "Child")
+        val archivedColliding = Project(
+            path = "/work/app/sub",
+            name = "Archived Sub",
+            folders = listOf("/work/app/sub", "/work/shared-from-archived"),
+            archivedAt = 1_000.0,
+        )
+        val archivedStandalone = Project(
+            path = "/work/legacy",
+            name = "Legacy",
+            repositories = listOf(
+                ProjectRepository(path = "/work/legacy/repo", name = "repo", source = "discovered", git = true),
+            ),
+            archivedAt = 2_000.0,
+        )
+
+        val index = HostFolderPath.ProjectOwnerIndex.from(
+            listOf(archivedStandalone, archivedColliding, activeParent, activeChild),
+        )
+
+        // Active primary beats parent's discovered repo.
+        val childBucket = index.resolveSessionBucket("/work/app/child", null)
+        assertEquals("/work/app/child", childBucket.key)
+        assertFalse(childBucket.isArchivedOwner)
+
+        // Active projectOwner beats archived projectPath.
+        val activeOwnerOverArchivedPath = index.resolveSessionBucket("/work/legacy", "/work/app")
+        assertEquals("/work/app", activeOwnerOverArchivedPath.key)
+        assertFalse(activeOwnerOverArchivedPath.isArchivedOwner)
+
+        // Archived project whose primary path is owned by active parent promotes unclaimed folders to active parent.
+        val promoted = index.resolveSessionBucket("/work/shared-from-archived", null)
+        assertEquals("/work/app", promoted.key)
+        assertEquals("/work/app", promoted.representativePath)
+        assertFalse(promoted.isArchivedOwner)
+        assertEquals(promoted.key, index.resolveTargetKey(promoted.representativePath))
+
+        // Standalone archived project still owns its own repos and stays archived.
+        val legacyRepo = index.resolveSessionBucket("/work/legacy/repo", null)
+        assertEquals("/work/legacy", legacyRepo.key)
+        assertTrue(legacyRepo.isArchivedOwner)
+        assertEquals(legacyRepo.key, index.resolveTargetKey(legacyRepo.representativePath))
+
+        // Unmatched path falls back to projectOwner before projectPath.
+        val unmatched = index.resolveSessionBucket("/work/gone/sub", "/work/gone/")
+        assertEquals("/work/gone", unmatched.key)
+        assertFalse(unmatched.isCanonicalOwner)
+        assertEquals(unmatched.key, index.resolveTargetKey(unmatched.representativePath))
+    }
 }

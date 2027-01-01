@@ -75,15 +75,16 @@ object ArchivedSessionsModel {
         projectName: (String) -> String,
         agentName: (String?) -> String,
         projects: List<Project> = emptyList(),
+        ownerIndex: HostFolderPath.ProjectOwnerIndex? = null,
     ): List<SessionSummary> {
         val words = queryWords(query).map(::normalizeForSearch)
-        val ownerIndex = if (project is ArchivedProjectFilter.Project) {
-            HostFolderPath.ProjectOwnerIndex.from(projects)
+        val resolvedOwnerIndex = if (project is ArchivedProjectFilter.Project || words.isNotEmpty()) {
+            ownerIndex ?: HostFolderPath.ProjectOwnerIndex.from(projects)
         } else {
             null
         }
-        val targetProjectKey = if (project is ArchivedProjectFilter.Project && ownerIndex != null) {
-            ownerIndex.resolveTargetKey(project.path)
+        val targetProjectKey = if (project is ArchivedProjectFilter.Project && resolvedOwnerIndex != null) {
+            resolvedOwnerIndex.resolveTargetKey(project.path)
         } else {
             ""
         }
@@ -93,7 +94,7 @@ object ArchivedSessionsModel {
                 ArchivedProjectFilter.NoProject -> if (!summary.scratch) return@filter false
                 is ArchivedProjectFilter.Project -> {
                     if (summary.scratch) return@filter false
-                    val sessionBucketKey = ownerIndex!!.resolveSessionKey(
+                    val sessionBucketKey = resolvedOwnerIndex!!.resolveSessionKey(
                         projectPath = summary.projectPath,
                         projectOwner = summary.projectOwner,
                     )
@@ -103,13 +104,47 @@ object ArchivedSessionsModel {
             if (agentId != null && summary.agentId != agentId) return@filter false
             if (words.isEmpty()) return@filter true
 
-            val fields = listOf(
-                normalizeForSearch(summary.title.orEmpty()),
-                normalizeForSearch(summary.branch.orEmpty()),
-                if (summary.scratch) "" else normalizeForSearch(projectName(summary.projectPath)),
-                normalizeForSearch(agentName(summary.agentId)),
-            )
+            val canonicalProjectPath = if (summary.scratch) {
+                ""
+            } else {
+                resolvedOwnerIndex!!.resolveSessionBucket(summary.projectPath, summary.projectOwner).representativePath
+            }
+            val fields = buildList(5) {
+                add(normalizeForSearch(summary.title.orEmpty()))
+                add(normalizeForSearch(summary.branch.orEmpty()))
+                if (!summary.scratch) {
+                    add(normalizeForSearch(projectName(canonicalProjectPath)))
+                    if (canonicalProjectPath != summary.projectPath) {
+                        add(normalizeForSearch(projectName(summary.projectPath)))
+                    }
+                }
+                add(normalizeForSearch(agentName(summary.agentId)))
+            }
             words.all { word -> fields.any { field -> field.contains(word) } }
+        }
+    }
+
+    /**
+     * Counts archived sessions matching [project] using the same [HostFolderPath.ProjectOwnerIndex]
+     * bucketing as [filter] and [projectFacets], guaranteeing 1:1 count/list parity.
+     */
+    fun countForProject(
+        sessions: List<SessionSummary>,
+        project: ArchivedProjectFilter,
+        projects: List<Project> = emptyList(),
+        ownerIndex: HostFolderPath.ProjectOwnerIndex? = null,
+    ): Int = when (project) {
+        ArchivedProjectFilter.All -> sessions.size
+        ArchivedProjectFilter.NoProject -> sessions.count { it.scratch }
+        is ArchivedProjectFilter.Project -> {
+            val resolvedIndex = ownerIndex ?: HostFolderPath.ProjectOwnerIndex.from(projects)
+            val targetKey = resolvedIndex.resolveTargetKey(project.path)
+            sessions.count { summary ->
+                !summary.scratch && resolvedIndex.resolveSessionKey(
+                    projectPath = summary.projectPath,
+                    projectOwner = summary.projectOwner,
+                ) == targetKey
+            }
         }
     }
 
@@ -176,8 +211,9 @@ object ArchivedSessionsModel {
         noProjectLabel: String = "No project",
         locale: Locale = Locale.getDefault(),
         projects: List<Project> = emptyList(),
+        ownerIndex: HostFolderPath.ProjectOwnerIndex? = null,
     ): List<ArchivedProjectFacet> {
-        val ownerIndex = HostFolderPath.ProjectOwnerIndex.from(projects)
+        val resolvedOwnerIndex = ownerIndex ?: HostFolderPath.ProjectOwnerIndex.from(projects)
         val countsByKey = LinkedHashMap<String, Int>()
         val repPathByKey = HashMap<String, String>()
         val canonicalKeys = HashSet<String>()
@@ -186,7 +222,7 @@ object ArchivedSessionsModel {
             if (summary.scratch) {
                 scratchCount++
             } else {
-                val resolved = ownerIndex.resolveSessionBucket(
+                val resolved = resolvedOwnerIndex.resolveSessionBucket(
                     projectPath = summary.projectPath,
                     projectOwner = summary.projectOwner,
                 )
@@ -307,13 +343,15 @@ object ArchivedSessionsModel {
         active: ArchivedProjectFilter,
         candidate: ArchivedProjectFilter,
         projects: List<Project> = emptyList(),
+        ownerIndex: HostFolderPath.ProjectOwnerIndex? = null,
     ): Boolean {
         if (active == candidate) return true
         if (active !is ArchivedProjectFilter.Project || candidate !is ArchivedProjectFilter.Project) {
             return false
         }
-        val ownerIndex = HostFolderPath.ProjectOwnerIndex.from(projects)
-        return ownerIndex.resolveTargetKey(active.path) == ownerIndex.resolveTargetKey(candidate.path)
+        val resolvedOwnerIndex = ownerIndex ?: HostFolderPath.ProjectOwnerIndex.from(projects)
+        return resolvedOwnerIndex.resolveTargetKey(active.path) ==
+            resolvedOwnerIndex.resolveTargetKey(candidate.path)
     }
 
     private fun normalizeForSearch(value: String): String {
