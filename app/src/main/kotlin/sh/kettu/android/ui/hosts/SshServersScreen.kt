@@ -47,6 +47,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
@@ -1551,22 +1553,29 @@ private fun SshAuditLogSubPage(
     var records by remember(host.id) { mutableStateOf<List<SshAuditRecord>>(emptyList()) }
     var search by remember { mutableStateOf("") }
     var actionFilter by remember { mutableStateOf<SshAuditAction?>(null) }
-    var loading by remember { mutableStateOf(true) }
-    var error by remember { mutableStateOf<String?>(null) }
+    var loading by remember(host.id) { mutableStateOf(true) }
+    var error by remember(host.id) { mutableStateOf<String?>(null) }
+    val requestGuard = remember(host.id) { HostSettingsRequestGuard(host.id) }
 
     suspend fun reload() {
+        val ticket = requestGuard.beginLoad()
         loading = true
         error = null
-        runCatching {
-            records = host.client.querySshAudit(
-                SshAuditQuery(
-                    action = actionFilter,
-                    query = search.trim().ifEmpty { null },
-                    limit = 200,
-                ),
-            )
-        }.onFailure { error = it.message }
-        loading = false
+        try {
+            runCatchingActive {
+                val loaded = host.client.querySshAudit(
+                    SshAuditQuery(
+                        action = actionFilter,
+                        query = search.trim().ifEmpty { null },
+                        limit = 200,
+                    ),
+                )
+                currentCoroutineContext().ensureActive()
+                if (requestGuard.isCurrentLoad(ticket)) records = loaded
+            }.onFailure { if (requestGuard.isCurrentLoad(ticket)) error = it.message }
+        } finally {
+            if (requestGuard.isCurrentLoad(ticket)) loading = false
+        }
     }
 
     LaunchedEffect(host.id, actionFilter) { reload() }
