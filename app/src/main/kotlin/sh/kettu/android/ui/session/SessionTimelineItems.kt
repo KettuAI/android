@@ -325,12 +325,11 @@ internal fun groupSessionTimeline(
 ).items
 
 /**
- * 按用户轮次边界缓存已完结前缀的增量时间线分组器。
- * 每一条非审批回执的 [ThreadEntry.User] 都会冲刷前序工作组并重置回合回复/耗时归属，
- * 因此流式吐字期间前面已完成的轮次可直接按条目引用复用，仅重算尾部变动轮次。
+ * Reuses unchanged turns while entries stream in. Approvals, Kettu dividers and steered
+ * messages belong to the current turn, so appending one invalidates the last slice.
  */
 internal class IncrementalTimelineGrouper {
-    /** One round: from a user message, or the first entry loaded, to the next user message. */
+    /** From a turn boundary or the first loaded entry up to the next turn boundary. */
     private class TurnSlice(
         val entryStart: Int,
         val entryEnd: Int,
@@ -482,7 +481,10 @@ internal class IncrementalTimelineGrouper {
 }
 
 private fun isTurnBoundaryUser(entry: ThreadEntry): Boolean =
-    entry is ThreadEntry.User && entry.entry.approval != true
+    entry is ThreadEntry.User &&
+        entry.entry.approval != true &&
+        entry.entry.kettuEvent?.isKettuDivider != true &&
+        entry.entry.steered != true
 
 private fun groupTimelineRange(
     entries: List<ThreadEntry>,
@@ -535,7 +537,7 @@ private fun groupTimelineRange(
         flushWork()
         when (entry) {
             is ThreadEntry.User -> {
-                lastTurnAgentReply = null
+                if (isTurnBoundaryUser(entry)) lastTurnAgentReply = null
                 into.add(SessionTimelineItem.Entry(entry))
             }
             is ThreadEntry.Agent -> {
