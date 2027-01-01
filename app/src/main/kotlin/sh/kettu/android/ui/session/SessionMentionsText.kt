@@ -89,8 +89,23 @@ internal fun SessionMentionsText(
             }
         }
     }
+    val sessionIconDescription = KettuStrings.t("Session")
+    val computerIconDescription = KettuStrings.t("Computer")
     val hostsById = remember(hostPrompt) { hostPrompt?.hostsById ?: emptyMap() }
-    val text = remember(prompt, hostPrompt, hostsById, targets, listed, suffixes, refs, colors, highlightQuery, onLinkClick) {
+    val text = remember(
+        prompt,
+        hostPrompt,
+        hostsById,
+        targets,
+        listed,
+        suffixes,
+        refs,
+        colors,
+        highlightQuery,
+        onLinkClick,
+        sessionIconDescription,
+        computerIconDescription,
+    ) {
         val baseText = hostPrompt?.text ?: prompt?.text ?: ""
         val parts = if (prompt != null) {
             prompt.copy(text = baseText).parts()
@@ -107,6 +122,7 @@ internal fun SessionMentionsText(
                             inkColor = colors.ink,
                             linkColor = colors.control,
                             onLinkClick = onLinkClick,
+                            iconDescription = computerIconDescription,
                         )
                     is SessionMentionPart.Mention -> {
                         val target = targets.getValue(part.session)
@@ -118,7 +134,7 @@ internal fun SessionMentionsText(
                             label = inlineRefTitle(part.session.title),
                             suffix = suffixes[part.session],
                             look = ThreadRefLook.chip(colors, listed = target in listed),
-                            iconDescription = KettuStrings.t("Session"),
+                            iconDescription = sessionIconDescription,
                             onOpen = { refs?.open(target) },
                         )
                         append("\u202F")
@@ -165,12 +181,13 @@ internal fun SessionMentionsText(
     )
 }
 
-private fun AnnotatedString.Builder.appendTextWithHostChips(
+internal fun AnnotatedString.Builder.appendTextWithHostChips(
     text: String,
     hostsById: Map<String, HostMentionRef>,
     inkColor: Color,
     linkColor: Color,
     onLinkClick: ((String) -> Unit)?,
+    iconDescription: String = KettuStrings.t("Computer"),
 ) {
     if (hostsById.isEmpty() || "[[host:" !in text) {
         appendPlainTextLinks(parsePlainTextLinks(text), linkColor, onLinkClick)
@@ -181,6 +198,7 @@ private fun AnnotatedString.Builder.appendTextWithHostChips(
         appendPlainTextLinks(parsePlainTextLinks(text), linkColor, onLinkClick)
         return
     }
+    val alternateText = iconDescription.ifEmpty { "\u00A0" }
     var cursor = 0
     for (token in tokens) {
         if (token.range.first > cursor) {
@@ -192,7 +210,7 @@ private fun AnnotatedString.Builder.appendTextWithHostChips(
         }
         val start = length
         append("\u202F")
-        appendInlineContent(id = hostIconInlineId(token.host.platform), alternateText = "")
+        appendInlineContent(id = hostIconInlineId(token.host.platform), alternateText = alternateText)
         append("\u00A0")
         withStyle(SpanStyle(color = inkColor, fontWeight = FontWeight.Medium)) {
             append(inlineRefTitle(token.host.name))
@@ -210,7 +228,7 @@ private fun AnnotatedString.Builder.appendTextWithHostChips(
     }
 }
 
-private fun AnnotatedString.chipRanges(): List<TextRange> =
+internal fun AnnotatedString.chipRanges(): List<TextRange> =
     getStringAnnotations(CHIP_ICON, 0, length).map { TextRange(it.start, it.end) }
 
 /** The session's project, unless it is the one the message was sent in. */

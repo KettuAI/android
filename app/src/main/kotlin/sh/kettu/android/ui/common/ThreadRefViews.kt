@@ -146,7 +146,7 @@ internal fun AnnotatedString.Builder.appendThreadRef(
 ) {
     pushStringAnnotation(THREAD_REF_TAG, target.encode())
     pushLink(LinkAnnotation.Clickable(tag = id, linkInteractionListener = { onOpen() }))
-    appendInlineContent(id, iconDescription)
+    appendInlineContent(id, iconDescription.ifEmpty { MARK_PLACE })
     append(MARK_GAP)
     withStyle(SpanStyle(color = look.color, textDecoration = look.decoration, fontWeight = look.weight)) {
         append(label)

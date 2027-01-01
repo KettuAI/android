@@ -1348,7 +1348,7 @@ private fun InlineMarkdownText(
                                         fontSizeDp = fontSizeDp,
                                     )
                                     val shiftPx = with(density) { shiftDp.dp.toPx() }
-                                    appendInlineContent(id = id, alternateText = node.latex)
+                                    appendInlineContent(id = id, alternateText = node.latex.ifEmpty { "\uFFFD" })
                                     mutableInlineMap?.put(
                                         id,
                                         InlineTextContent(
