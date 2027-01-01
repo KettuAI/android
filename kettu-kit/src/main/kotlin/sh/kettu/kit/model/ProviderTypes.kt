@@ -25,9 +25,10 @@ import sh.kettu.kit.core.bool
 import sh.kettu.kit.core.double
 import sh.kettu.kit.core.int
 import sh.kettu.kit.core.str
+import java.math.BigDecimal
+import java.math.RoundingMode
 import java.net.URI
 import java.util.Locale
-import kotlin.math.round
 import kotlin.math.roundToInt
 
 // Model provider wire types matching desktop `src/shared/providers.ts` and `src/shared/agent-providers.ts`.
@@ -879,11 +880,12 @@ object ProviderFormat {
     }
 
     fun compactPriceAmount(amount: Double, currency: String): String {
-        val number = if (round(amount) == amount) {
-            amount.toInt().toString()
-        } else {
-            String.format(Locale.US, "%.2g", amount)
-        }
+        if (!amount.isFinite() || amount < 0) return ""
+        // Match desktop toFixed by rounding the exact Double, including at decimal ties.
+        val number = BigDecimal(amount)
+            .setScale(if (amount < 1) 4 else 2, RoundingMode.HALF_UP)
+            .stripTrailingZeros()
+            .toPlainString()
         val sym = currencySymbol(currency)
         return if (sym != null) "$sym$number" else "$number ${currency.trim().uppercase(Locale.ROOT)}"
     }
