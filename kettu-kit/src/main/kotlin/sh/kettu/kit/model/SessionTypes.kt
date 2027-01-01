@@ -5,6 +5,7 @@ import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
+import kotlinx.serialization.builtins.nullable
 import kotlinx.serialization.descriptors.PrimitiveKind
 import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
 import kotlinx.serialization.descriptors.SerialDescriptor
@@ -1091,6 +1092,31 @@ object SessionInterruptedSerializer : KSerializer<SessionInterrupted?> {
     }
 }
 
+/** The tool a session's running turn calls now. */
+@Serializable
+data class SessionActivity(
+    /** The call's entry in the thread. */
+    val entryId: String = "",
+    val toolKind: String = "",
+    val title: String = "",
+    /** Its key argument: a command's first line, a file's path, a search's words or an address. */
+    val detail: String? = null,
+)
+
+/** Reads as null when it is of a shape this app does not know, so a summary never fails over it. */
+internal object SessionActivitySerializer : KSerializer<SessionActivity?> {
+    private val shape = SessionActivity.serializer().nullable
+    override val descriptor: SerialDescriptor = shape.descriptor
+
+    override fun serialize(encoder: Encoder, value: SessionActivity?) = shape.serialize(encoder, value)
+
+    override fun deserialize(decoder: Decoder): SessionActivity? {
+        val json = decoder as? JsonDecoder ?: return shape.deserialize(decoder)
+        val element = json.decodeJsonElement() as? JsonObject ?: return null
+        return runCatching { ModelJson.decodeFromJsonElement(SessionActivity.serializer(), element) }.getOrNull()
+    }
+}
+
 /** 会话列表中的单条会话摘要。 */
 @Serializable
 data class SessionSummary(
@@ -1128,6 +1154,9 @@ data class SessionSummary(
     val prepared: PreparedInfo? = null,
     /** 会话未关闭前的最新计划进度。 */
     val plan: PlanProgress? = null,
+    /** The tool its running turn calls now; null while none runs and from older hosts. */
+    @Serializable(with = SessionActivitySerializer::class)
+    val activity: SessionActivity? = null,
     /** 当前运行轮次开始时间（毫秒）。 */
     val turnStartedAt: Double? = null,
     /** 若会话运行在 Worktree 中则非空。 */
@@ -2913,6 +2942,9 @@ data class SessionUsage(
     val used: Int,
     @Serializable(with = FlexibleIntSerializer::class)
     val size: Int,
+    /** Auto-compact threshold in tokens when configured strictly below `size`. */
+    @Serializable(with = FlexibleIntSerializer::class)
+    val autoCompactWindow: Int? = null,
     val cost: Cost? = null,
     val tokens: TokenTotals? = null,
     val cache: PromptCache? = null,
@@ -2925,8 +2957,20 @@ data class SessionUsage(
         val currency: String,
     )
 
-    /** 上下文占用比例（0-1）。 */
-    val share: Double get() = if (size > 0) (used.toDouble() / size).coerceIn(0.0, 1.0) else 0.0
+    /** Effective displayed context cap: `autoCompactWindow` when narrower than `size`, else `size`. */
+    val effectiveSize: Int
+        get() = autoCompactWindow?.takeIf { it > 0 && (size == 0 || it < size) } ?: size
+
+    /** Full model context window when narrowed by `autoCompactWindow`, else null. */
+    val modelSize: Int?
+        get() = size.takeIf { it > 0 && autoCompactWindow != null && autoCompactWindow > 0 && autoCompactWindow < it }
+
+    /** 上下文占用比例（0-1），按生效自动压缩窗口计算。 */
+    val share: Double
+        get() {
+            val cap = effectiveSize
+            return if (cap > 0) (used.toDouble() / cap).coerceIn(0.0, 1.0) else 0.0
+        }
 }
 
 /** `SessionUsage` 的别名。 */
@@ -3986,7 +4030,10 @@ sealed class HostEventMessage {
                     ModelJson.decodeFromJsonElement<PatchBatch>(obj?.get("batch") ?: JsonNull),
                 )
                 "session.summary" -> SessionSummaryUpdated(
-                    summary = ModelJson.decodeFromJsonElement<SessionSummary>(obj?.get("summary") ?: JsonNull),
+                    // Only a workflow's steps show what they are on, so the calls of every other
+                    // session do not each make a new summary of it.
+                    summary = ModelJson.decodeFromJsonElement<SessionSummary>(obj?.get("summary") ?: JsonNull)
+                        .let { if (it.task == null && it.activity != null) it.copy(activity = null) else it },
                     rev = obj.long("rev"),
                 )
                 "session.removed" -> SessionRemoved(

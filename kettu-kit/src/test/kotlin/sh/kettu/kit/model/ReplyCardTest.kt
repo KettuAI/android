@@ -163,4 +163,68 @@ class ReplyCardTest {
             partial.galleryItems(),
         )
     }
+
+    @Test
+    fun `gallery preserves numbered image filenames without stripping leading digits`() {
+        val card = ReplyCard.parse(
+            name = "gallery",
+            source = """
+                | File | Caption |
+                |---|---|
+                | 1.png | First |
+                | 2.png | Second |
+            """.trimIndent(),
+            done = true,
+        )
+        assertEquals(
+            listOf(
+                ReplyCard.GalleryItem("1.png", "First", ""),
+                ReplyCard.GalleryItem("2.png", "Second", ""),
+            ),
+            card.galleryItems(),
+        )
+        assertEquals(
+            "| File | Caption |\n|---|---|\n| 1.png | First |\n| 2.png | Second |",
+            card.markdown(),
+        )
+        assertEquals(
+            listOf(
+                ReplyCard.GalleryItem("1. Cover.png", "Cover", ""),
+                ReplyCard.GalleryItem("2. Detail.png", "Detail", ""),
+            ),
+            ReplyCard.galleryItemsInMarkdown(
+                "```ui gallery\n| File | Caption |\n|---|---|\n| 1. Cover.png | Cover |\n| 2. Detail.png | Detail |\n```",
+            ),
+        )
+    }
+
+    @Test
+    fun `keeps the options of a literal choice card as they are written`() {
+        val rows = """
+            | Option |
+            | --- |
+            | Plan A: keep `v1` |
+            | https://two.example |
+            | 方案 B：先关掉 |
+            | 1. First (recommended) |
+            | --- |
+            | A \| 1 |
+        """.trimIndent()
+        val card = ReplyCard.parse("choice", "literal: true\n$rows", done = true)
+        assertEquals(
+            listOf(
+                listOf("Plan A: keep `v1`"),
+                listOf("https://two.example"),
+                listOf("方案 B：先关掉"),
+                listOf("1. First (recommended)"),
+                listOf("---"),
+                listOf("A | 1"),
+            ),
+            card.rows,
+        )
+        assertEquals(null, card.settings["best"])
+        // Without the setting the usual reading stays.
+        val usual = ReplyCard.parse("choice", "| Option | Why |\n|---|---|\n| Plan A: keep v1 | |", done = true)
+        assertEquals(listOf(listOf("Plan A", "keep v1")), usual.rows)
+    }
 }

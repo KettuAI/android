@@ -54,6 +54,8 @@ import sh.kettu.kit.model.ToolContent
 import sh.kettu.kit.model.ToolEntry
 import sh.kettu.kit.model.UserContent
 import sh.kettu.kit.model.classifyOverviewDecisionGroup
+import sh.kettu.kit.model.countedSteps
+import sh.kettu.kit.model.doneStepCount
 import sh.kettu.kit.model.groupOverviewDecisions
 import sh.kettu.kit.model.isBatchSelectablePermission
 import sh.kettu.kit.model.isPendingBotWorktreeDelivery
@@ -756,6 +758,7 @@ internal data class OverviewLiveJob(
     val canStop: Boolean,
     val canResume: Boolean,
     val taskBranch: String? = null,
+    val activeStepName: String? = null,
 )
 
 /** The jobs at work now, without the ones that wait for an answer, wait on background tasks or are paused. */
@@ -809,20 +812,25 @@ internal fun buildOverviewLiveJobs(
         // 2. Running workflow tasks
         for (task in state.tasks) {
             if (task.archivedAt != null || task.status != TaskStatus.RUNNING) continue
-            val done = task.steps.count { it.state == StepState.DONE }
-            val total = task.steps.size
+            val done = task.doneStepCount
+            val total = task.countedSteps.size
             val front = task.steps.firstOrNull {
+                it.heldByUser != null
+            } ?: task.steps.firstOrNull {
                 it.state == StepState.NEEDS_YOU || it.state == StepState.RUNNING || it.state == StepState.ERROR
-            } ?: task.steps.firstOrNull { it.state != StepState.DONE }
+            } ?: task.steps.firstOrNull { it.state != StepState.DONE && !it.skipped }
             for (s in task.steps) {
                 s.sessionId?.let { seenSessions.add("${host.id}/$it") }
             }
+            val unheldError = task.error && !(task.heldStep != null && task.steps.none { it.state == StepState.ERROR && it.heldByUser == null })
+            val unheldNeedsYou = task.needsYou && !(task.heldStep != null && task.steps.none { it.state == StepState.NEEDS_YOU && it.heldByUser == null })
             val jobState = when {
-                task.error -> OverviewLiveJobState.Paused
-                task.needsYou -> OverviewLiveJobState.NeedsYou
+                unheldError -> OverviewLiveJobState.Paused
+                unheldNeedsYou -> OverviewLiveJobState.NeedsYou
                 else -> OverviewLiveJobState.Running
             }
             val stepProgress = if (total > 0) "$done/$total" else null
+            val activeStepName = sh.kettu.kit.model.resolveActiveWorkflowStepName(task)
             out.add(
                 OverviewLiveJob(
                     id = "task:${host.id}/${task.id}",
@@ -853,6 +861,7 @@ internal fun buildOverviewLiveJobs(
                     canStop = jobState == OverviewLiveJobState.Running,
                     canResume = false,
                     taskBranch = task.branch?.takeIf { it.isNotBlank() },
+                    activeStepName = activeStepName,
                 ),
             )
         }

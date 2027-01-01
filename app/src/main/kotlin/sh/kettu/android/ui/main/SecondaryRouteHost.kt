@@ -332,6 +332,7 @@ fun SecondaryRouteHost(
                     app = app,
                     host = host,
                     taskRef = route.ref,
+                    openedAtStep = route.stepId,
                     onBack = onBack,
                     onNavigate = onNavigate,
                 )

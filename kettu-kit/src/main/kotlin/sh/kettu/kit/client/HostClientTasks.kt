@@ -1,6 +1,5 @@
 package sh.kettu.kit.client
 
-import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -115,6 +114,21 @@ suspend fun HostClient.retriggerStep(
     if (requestId != null) put("requestId", requestId)
 })
 
+/**
+ * Leaves a step out, or takes it in again with [skip] false. A step at work stops and the task goes
+ * on after it; taking in a step already passed stops what came after it.
+ */
+suspend fun HostClient.skipStep(taskId: String, stepId: String, skip: Boolean): TaskView =
+    call("tasks.skipStep", buildJsonObject {
+        put("taskId", taskId)
+        put("stepId", stepId)
+        put("skip", skip)
+    })
+
+/** Ends the task as done where it is: what runs stops, and the steps after it are not done. */
+suspend fun HostClient.finishTaskEarly(taskId: String): TaskView =
+    call("tasks.finishEarly", buildJsonObject { put("taskId", taskId) })
+
 suspend fun HostClient.extendCircuitBreaker(
     taskId: String,
     addRounds: Int? = null,
@@ -148,10 +162,10 @@ sealed interface WorkflowContinueOutcome {
 }
 
 /**
- * Safely continues an interrupted/stopped workflow task:
- * - For `REOPEN_ROUND` and `RETRIGGER_STEP` (which are not conflict-guarded on the host and would
- *   stop running downstream work if triggered on a stale card), re-reads `tasks.get` first and
- *   sends the RPC only when the interruption kind, step, and round are unchanged.
+ * Safely continues an interrupted running workflow task:
+ * - For `REOPEN_ROUND` (which is not conflict-guarded on the host and would stop running
+ *   downstream work if triggered on a stale card), re-reads `tasks.get` first and sends the RPC
+ *   only when the interruption kind, step, and round are unchanged.
  * - For `RETRY_STEP`, treats a host `conflict` error as [WorkflowContinueOutcome.AlreadyContinued]
  *   instead of an error.
  */
@@ -162,12 +176,11 @@ suspend fun HostClient.continueInterruptedWorkflow(
     unsupportedMethods: Set<String> = emptySet(),
     note: String? = null,
     unlimited: Boolean = false,
-    requestIdProvider: () -> String = { UUID.randomUUID().toString() },
 ): WorkflowContinueOutcome {
     val action = interruption.continueAction ?: return WorkflowContinueOutcome.MethodUnsupported("")
     val cleanNote = note?.trim()?.ifEmpty { null }
 
-    if (action == WorkflowContinueAction.REOPEN_ROUND || action == WorkflowContinueAction.RETRIGGER_STEP) {
+    if (action == WorkflowContinueAction.REOPEN_ROUND) {
         val freshView = try {
             task(interruption.taskId)
         } catch (e: CancellationException) {
@@ -205,19 +218,6 @@ suspend fun HostClient.continueInterruptedWorkflow(
                     taskId = interruption.taskId,
                     roundId = roundId,
                     note = cleanNote,
-                )
-            }
-            WorkflowContinueAction.RETRIGGER_STEP -> {
-                val requestId = if (WorkflowHostCapabilities.supportsRetriggerRequestId(hostVersion)) {
-                    requestIdProvider()
-                } else {
-                    null
-                }
-                retriggerStep(
-                    taskId = interruption.taskId,
-                    stepId = interruption.stepId,
-                    text = cleanNote,
-                    requestId = requestId,
                 )
             }
             WorkflowContinueAction.EXTEND_CIRCUIT_BREAKER -> {
@@ -419,11 +419,16 @@ suspend fun HostClient.answerWorkflowSuggestion(
     reply: WorkflowSuggestion.Reply,
     agentId: String? = null,
     options: Map<String, ConfigValue> = emptyMap(),
+    /** The steps a started workflow leaves out; an older host ignores them. */
+    skip: List<String> = emptyList(),
 ): WorkflowSuggestion = call("workflows.answerSuggestion", buildJsonObject {
     put("id", id)
     put("answer", reply.rawValue)
     if (agentId != null) put("agentId", agentId)
     if (options.isNotEmpty()) put("options", JsonObject(options.mapValues { it.value.toJsonElement() }))
+    if (reply == WorkflowSuggestion.Reply.START && skip.isNotEmpty()) {
+        put("skip", JsonArray(skip.map(::JsonPrimitive)))
+    }
 })
 
 // ----------------------------------------------------------------------------

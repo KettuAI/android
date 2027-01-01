@@ -34,7 +34,9 @@ import sh.kettu.kit.model.SessionAttention
 import sh.kettu.kit.model.SessionSort
 import sh.kettu.kit.model.SessionSummary
 import sh.kettu.kit.model.StepState
+import sh.kettu.kit.model.TaskStatus
 import sh.kettu.kit.model.TaskSummary
+import sh.kettu.kit.model.countedSteps
 import sh.kettu.kit.model.limitHomeTreeRows
 import java.time.Instant
 import java.time.LocalTime
@@ -613,16 +615,17 @@ internal fun greetingForNow(name: String?): String {
 }
 
 internal fun TaskSummary.toSegmentStates(): List<SegmentStepState> =
-    if (steps.isEmpty()) {
-        listOf(SegmentStepState.Pending)
+    if (countedSteps.isEmpty()) {
+        listOf(if (endedEarly) SegmentStepState.Done else SegmentStepState.Pending)
     } else {
-        steps.map { step ->
-            when (step.state) {
-                StepState.DONE -> SegmentStepState.Done
-                StepState.RUNNING -> SegmentStepState.Running
-                StepState.NEEDS_YOU -> SegmentStepState.Waiting
-                StepState.ERROR -> SegmentStepState.Failed
-                StepState.WAITING, StepState.NOT_REACHED, StepState.UNKNOWN -> SegmentStepState.Pending
+        countedSteps.map { step ->
+            when {
+                step.state == StepState.DONE -> SegmentStepState.Done
+                step.heldByUser != null || status == TaskStatus.CANCELLED -> SegmentStepState.Pending
+                step.state == StepState.RUNNING -> SegmentStepState.Running
+                step.state == StepState.NEEDS_YOU -> SegmentStepState.Waiting
+                step.state == StepState.ERROR -> SegmentStepState.Failed
+                else -> SegmentStepState.Pending
             }
         }
     }
