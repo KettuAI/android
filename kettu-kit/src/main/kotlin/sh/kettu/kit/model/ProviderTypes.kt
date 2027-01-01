@@ -884,6 +884,7 @@ object ProviderFormat {
         // Match desktop toFixed by rounding the exact Double, including at decimal ties.
         val rounded = BigDecimal(amount).setScale(if (amount < 1) 4 else 2, RoundingMode.HALF_UP)
         val number = if (rounded.signum() == 0) "0" else rounded.stripTrailingZeros().toPlainString()
+        if (currency.isBlank()) return number
         val sym = currencySymbol(currency)
         return if (sym != null) "$sym$number" else "$number ${currency.trim().uppercase(Locale.ROOT)}"
     }

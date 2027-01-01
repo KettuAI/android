@@ -103,6 +103,8 @@ class ProvidersSshThemesTest {
         assertEquals("$12.5 / $2.19", ProviderFormat.inlineModelPrice(decodedPrice(12.5, 2.19)))
         assertEquals("$0.0001 / $1", ProviderFormat.inlineModelPrice(decodedPrice(0.0001, 0.99995)))
         assertEquals("1.25 CHF / 10 CHF", ProviderFormat.inlineModelPrice(decodedPrice(1.25, 10.0, " chf ")))
+        assertEquals("1.25 / 10", ProviderFormat.inlineModelPrice(decodedPrice(1.25, 10.0, "")))
+        assertEquals("1.25 / 10", ProviderFormat.inlineModelPrice(decodedPrice(1.25, 10.0, "   ")))
     }
 
     @Test
