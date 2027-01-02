@@ -50,6 +50,7 @@ import sh.kettu.kit.model.BotDeliveryAction
 import sh.kettu.kit.model.HostModelProvider
 import sh.kettu.kit.model.ProviderProtocol
 import sh.kettu.kit.model.ProviderSelectionDecision
+import sh.kettu.kit.model.ProviderSwitchMode
 import sh.kettu.kit.model.SessionProviderArg
 import sh.kettu.kit.model.SessionProviderTarget
 import sh.kettu.kit.model.SessionProviderView
@@ -2802,7 +2803,7 @@ class SessionModel(
     private var providerSwitchToken: Long = 0L
 
     /** Applies a picked custom provider or official model in this session, following desktop policy. */
-    fun selectProvider(selection: ModelPickerProviderSelection) {
+    fun selectProvider(selection: ModelPickerProviderSelection, undo: SessionProviderNotice? = null) {
         val cur = _state.value
         val currentAgentId = cur.sessionView?.agentId ?: cur.summary?.agentId ?: return
         val nextView = selection.provider?.let { prov ->
@@ -2845,7 +2846,7 @@ class SessionModel(
 
         val currentBase = cur.baseProvider
         val officialDisabled = host.isOfficialDisabled(currentAgentId)
-        if (nextView == null && officialDisabled && !(currentBase == null && cur.hasTurns)) {
+        if (undo == null && nextView == null && officialDisabled && !(currentBase == null && cur.hasTurns)) {
             return
         }
         val currentBaseRecord = currentBase?.let { host.providerById(it.providerId) }
@@ -2871,7 +2872,7 @@ class SessionModel(
         } else {
             SessionProviderTarget.Official
         }
-        val mode = AgentProviderRouting.classifySwitch(
+        val mode = if (undo != null) ProviderSwitchMode.SameProtocol else AgentProviderRouting.classifySwitch(
             agentId = currentAgentId,
             hasTurns = cur.hasTurns,
             current = currentTarget,
@@ -2886,14 +2887,14 @@ class SessionModel(
 
         val agentCfg = host.agentProviderConfig(currentAgentId)
         if (selection.provider != null) {
-            if (agentCfg.bindings.any { it.providerId == selection.provider.id }) {
+            if (undo == null && agentCfg.bindings.any { it.providerId == selection.provider.id }) {
                 host.rememberAgentModelSelection(
                     currentAgentId,
                     AgentDefaultProviderChoice.provider(selection.provider.id, selection.modelId),
                 )
             }
         } else if (!officialDisabled && (agentCfg.defaultSelection?.isProvider == true || agentCfg.bindings.isNotEmpty())) {
-            host.rememberAgentModelSelection(
+            if (undo == null && selection.modelId.isNotBlank()) host.rememberAgentModelSelection(
                 currentAgentId,
                 AgentDefaultProviderChoice.official(selection.modelId),
             )
@@ -2965,7 +2966,7 @@ class SessionModel(
                 sendOptionsChanged()
                 providerSwitchToken += 1L
                 val token = providerSwitchToken
-                val optimisticModelValue = if (nextView == null && modelOptionId != null) {
+                val optimisticModelValue = if (nextView == null && selection.modelId.isNotBlank()) {
                     ConfigValue.Text(selection.modelId)
                 } else {
                     null
@@ -2981,6 +2982,9 @@ class SessionModel(
                         picks
                     }
 
+                val sendGeneration = composerSendGeneration.get()
+                fun SessionUiState.settledNotice(value: SessionProviderNotice?) = providerSwitchNotice
+                    ?: value?.takeIf { pendingSwitchAgentId == null && sendGeneration == composerSendGeneration.get() }
                 var clearedStagedSwitch = false
                 _state.update { state ->
                     val clearedSwitch = if (state.pendingSwitchAgentId == currentAgentId) {
@@ -3004,7 +3008,7 @@ class SessionModel(
                     clearedSwitch.copy(
                         hasOptimisticProvider = true,
                         optimisticProvider = nextView,
-                        providerSwitchNotice = notice,
+                        providerSwitchNotice = null,
                         pendingConfigPicks = nextPicks,
                     )
                 }
@@ -3022,6 +3026,7 @@ class SessionModel(
                         if (modelOptionId != null && optimisticModelValue != null) {
                             try {
                                 configOptionMutex.withLock {
+                                    if (providerSwitchToken != token) return@launch
                                     host.client.setConfigOption(
                                         ref.sessionId,
                                         modelOptionId,
@@ -3031,9 +3036,11 @@ class SessionModel(
                             } catch (err: CancellationException) {
                                 throw err
                             } catch (err: Throwable) {
+                                if (providerSwitchToken != token) return@launch
                                 host.reportActionError(failureWords(err, host.state.value.name))
                             }
                         }
+                        if (providerSwitchToken != token) return@launch
                         reloadSnapshot(invalidateLiveOnFailure = false)
                         snapshotJob?.join()
                         if (providerSwitchToken == token) {
@@ -3041,6 +3048,7 @@ class SessionModel(
                                 state.copy(
                                     hasOptimisticProvider = false,
                                     optimisticProvider = null,
+                                    providerSwitchNotice = state.settledNotice(notice.takeIf { undo == null }),
                                     pendingConfigPicks = clearOptimisticModelPick(state.pendingConfigPicks),
                                 )
                             }
@@ -3051,7 +3059,7 @@ class SessionModel(
                                 state.copy(
                                     hasOptimisticProvider = false,
                                     optimisticProvider = null,
-                                    providerSwitchNotice = null,
+                                    providerSwitchNotice = state.settledNotice(undo),
                                     pendingConfigPicks = clearOptimisticModelPick(state.pendingConfigPicks),
                                 )
                             }
@@ -3063,12 +3071,12 @@ class SessionModel(
                                 state.copy(
                                     hasOptimisticProvider = false,
                                     optimisticProvider = null,
-                                    providerSwitchNotice = null,
+                                    providerSwitchNotice = state.settledNotice(undo),
                                     pendingConfigPicks = clearOptimisticModelPick(state.pendingConfigPicks),
                                 )
                             }
+                            host.reportActionError(failureWords(err, host.state.value.name))
                         }
-                        host.reportActionError(failureWords(err, host.state.value.name))
                     }
                 }
             }
@@ -3080,14 +3088,15 @@ class SessionModel(
             cancelAgentSwitch()
             return
         }
-        if (notice.mode == SessionProviderNotice.Mode.HANDOFF) {
+        val handoff = notice.mode == SessionProviderNotice.Mode.HANDOFF
+        val source = AgentProviderRouting.decideUndo(handoff, notice.previousProvider) ?: run {
             cancelAgentSwitch()
             return
         }
-        _state.update { it.copy(providerSwitchNotice = null) }
-        val prev = notice.previousProvider
+        val prev = source.viewOrNull
         val providerRecord = prev?.let { host.providerById(it.providerId) }
         if (prev != null && providerRecord == null) {
+            host.reportActionError(KettuStrings.tf("%@ is unavailable", prev.model))
             return
         }
         val prevModelId = prev?.model ?: notice.previousModelValue
@@ -3111,6 +3120,7 @@ class SessionModel(
                 modelId = prevModelId,
                 modelName = prevModelName,
             ),
+            undo = notice,
         )
     }
 

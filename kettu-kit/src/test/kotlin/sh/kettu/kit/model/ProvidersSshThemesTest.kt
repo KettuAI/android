@@ -266,6 +266,8 @@ class ProvidersSshThemesTest {
             ),
         )
 
+        assertNull(AgentProviderRouting.decideUndo(true, SessionProviderView(magpie.id, "m1")))
+        assertEquals(SessionProviderArg.Official, AgentProviderRouting.decideUndo(false, null))
         val codexEffort = AgentProviderRouting.resolveEffortOption(
             agentId = "codex",
             providerView = SessionProviderView("prov_magpie", "gpt-6.3-astra", ProviderProtocol.RESPONSES),

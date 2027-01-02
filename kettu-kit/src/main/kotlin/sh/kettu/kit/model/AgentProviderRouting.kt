@@ -284,6 +284,10 @@ object AgentProviderRouting {
         }
     }
 
+    /** Cancel a staged handoff locally (null) or restore the previous custom or Official source. */
+    fun decideUndo(isHandoff: Boolean, previousProvider: SessionProviderView?): SessionProviderArg? =
+        if (isHandoff) null else previousProvider?.let(SessionProviderArg::Provider) ?: SessionProviderArg.Official
+
     /** Four-layer authoritative precedence for the effective session provider shown in UI. */
     fun resolveEffectiveProvider(
         hasOptimistic: Boolean,

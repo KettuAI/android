@@ -681,6 +681,14 @@ class SessionEditUnsentSwitchProviderTest {
                 ),
             )
             assertEquals(SessionProviderNotice.Mode.SAME_PROTOCOL, session.state.value.providerSwitchNotice?.mode)
+            assertEquals(openRouterView, session.state.value.effectiveProvider)
+            val channel = (host.channel as FixtureChannel).fail("sessions.setProvider", "offline")
+            channel.clearRecorded()
+            session.undoProviderSwitch()
+            val undo = channel.recorded.single { it.method == "sessions.setProvider" }.params
+            assertEquals(deepSeekView.toJson(), undo["provider"])
+            assertEquals("true", undo["sameProtocol"].toString())
+            assertEquals(deepSeekView, session.state.value.providerSwitchNotice?.previousProvider)
 
             val validSwitchMsg = UnsentMessage(
                 id = "u-valid-switch",
