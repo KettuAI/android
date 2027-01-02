@@ -224,6 +224,30 @@ private data class HomeAppSlice(
     }
 }
 
+private fun HomeBotItem.pinnedBotRoute(): AppRoute {
+    val page = AppRoute.BotPage(host.id, bot.id)
+    val chatId = bot.defaultChat?.id?.takeIf { it.isNotBlank() } ?: return page
+    val chat = bot.chat(chatId) ?: return page
+
+    // Don't follow the model's most-recent fallback when a specific target is unavailable.
+    if (bot.defaultChatId != null) {
+        if (chatId != bot.defaultChatId) return page
+    } else if (!bot.mainSessionId.isNullOrBlank() && chat.sessionId != bot.mainSessionId) {
+        return page
+    }
+
+    // defaultChat synthesizes a slot for empty or fully archived lists. Only legacy Bots
+    // with a backing main session can use that slot as an existing conversation.
+    val chats = bot.chats.orEmpty()
+    if (chats.isEmpty()) {
+        if (chat.sessionId.isNullOrBlank()) return page
+    } else if (chats.none { it.id == chatId }) {
+        return page
+    }
+    if (chat.sessionId?.let(hostState::isSessionArchived) == true) return page
+    return AppRoute.BotChat(host.id, bot.id, chatId = chatId)
+}
+
 /** 隔离配对横幅状态订阅，避免 pairingRequests 变更导致整个 HomeScreen 重组。 */
 @Composable
 private fun HomePairingBannerSlot(app: AppModel) {
@@ -985,7 +1009,7 @@ fun HomeScreen(
                         nowMs = nowMs,
                         openedSwipeKey = openedSwipeKey,
                         onOpenedSwipeKeyChange = { openedSwipeKey = it },
-                        onOpenBot = { onNavigate(AppRoute.BotPage(botItem.host.id, botItem.bot.id)) },
+                        onOpenBot = { onNavigate(botItem.pinnedBotRoute()) },
                         onPeekBot = { peekingBot = botItem },
                         onSwipePinBot = { openPinBotSheet(botItem) },
                         modifier = if (animationsEnabled) Modifier.animateItem() else Modifier,
@@ -1287,7 +1311,7 @@ fun HomeScreen(
                                 nowMs = nowMs,
                                 openedSwipeKey = openedSwipeKey,
                                 onOpenedSwipeKeyChange = { openedSwipeKey = it },
-                                onOpenBot = { onNavigate(AppRoute.BotPage(botItem.host.id, botItem.bot.id)) },
+                                onOpenBot = { onNavigate(botItem.pinnedBotRoute()) },
                                 onPeekBot = { peekingBot = botItem },
                                 onSwipePinBot = { openPinBotSheet(botItem) },
                                 modifier = if (animationsEnabled) Modifier.animateItem() else Modifier,
