@@ -58,6 +58,15 @@ class WorkflowTimelineTest {
     }
 
     @Test
+    fun `a steered message keeps the workflow result on its card`() {
+        val steer = ThreadEntry.User(spoke.entry.copy(steered = true))
+        val rows = rowsOf(asked, said, steer, end())
+        assertEquals("end-1", rows.card?.place?.end?.id)
+        assertFalse(rows.card!!.place.below)
+        assertEquals(null, rows.result)
+    }
+
+    @Test
     fun `the result shows at the end once the user went on in the conversation`() {
         val rows = rowsOf(asked, said, spoke, end())
         assertTrue(rows.card!!.place.below)
