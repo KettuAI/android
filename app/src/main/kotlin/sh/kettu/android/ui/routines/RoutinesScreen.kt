@@ -2154,6 +2154,7 @@ fun RoutineDetailScreen(
                             hostName = hState.name,
                             hostTimeZone = hostTimeZone,
                             savedSchedule = routine?.schedule,
+                            enabled = hostOnline,
                             modifier = Modifier.padding(horizontal = 16.dp),
                         )
                     }
@@ -2176,6 +2177,7 @@ fun RoutineDetailScreen(
                                 PickerRow(
                                     label = tr(isZh, "Project", "项目目录"),
                                     value = projDisplay,
+                                    enabled = hostOnline,
                                     leading = {
                                         if (editProjectPath == null) {
                                             KettuIconView(KettuIcon.Globe, size = 18.dp, tint = colors.ink2)
@@ -2197,6 +2199,7 @@ fun RoutineDetailScreen(
                                 PickerRow(
                                     label = tr(isZh, "Agent", "执行 Agent"),
                                     value = agentObj?.name ?: editAgentId,
+                                    enabled = hostOnline,
                                     leading = { AgentMark(editAgentId, size = 20.dp) },
                                     onClick = { showAgentPicker = true },
                                 )
@@ -2227,6 +2230,7 @@ fun RoutineDetailScreen(
                                                 FilterChipPill(
                                                     label = hState.formatModelChoiceLabel(editAgentId, choice.value) ?: choice.name,
                                                     selected = choice.value == chosenModelVal,
+                                                    enabled = hostOnline,
                                                     onClick = {
                                                         val nextEffort = agentEntry.effortOption(choice.value)
                                                         val thoughtIds = agentEntry.thoughtLevelIds
@@ -2265,6 +2269,7 @@ fun RoutineDetailScreen(
                                                 FilterChipPill(
                                                     label = choice.name,
                                                     selected = choice.value == chosenEffortVal,
+                                                    enabled = hostOnline,
                                                     onClick = {
                                                         val thoughtIds = agentEntry.thoughtLevelIds
                                                         val nextOpts = editOptions.filterNot { it.id in thoughtIds } +
@@ -2286,6 +2291,7 @@ fun RoutineDetailScreen(
                                         autoSave.updateScope(nextScope)
                                     },
                                     isZh = isZh,
+                                    enabled = hostOnline,
                                 )
 
                                 HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
@@ -2297,6 +2303,7 @@ fun RoutineDetailScreen(
                                         autoSave.updateTimeLimit(nextLimit)
                                     },
                                     isZh = isZh,
+                                    enabled = hostOnline,
                                 )
                             }
                         }
@@ -3191,6 +3198,7 @@ private fun ScheduleEditorCard(
     hostName: String? = null,
     hostTimeZone: String? = null,
     savedSchedule: Schedule? = null,
+    enabled: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
@@ -3209,15 +3217,6 @@ private fun ScheduleEditorCard(
     }
 
     var mode by remember { mutableStateOf(inferMode(schedule)) }
-
-    LaunchedEffect(schedule) {
-        val inferred = inferMode(schedule)
-        if (!(mode == ScheduleMode.WEEKLY && inferred == ScheduleMode.DAILY)) {
-            if (inferred != mode) {
-                mode = inferred
-            }
-        }
-    }
 
     val defaultTomorrow = remember(zoneId) {
         LocalDateTime.now(zoneId).plusDays(1).withHour(9).withMinute(0)
@@ -3265,6 +3264,41 @@ private fun ScheduleEditorCard(
         mutableStateOf((schedule as? Schedule.CronExpr)?.expression ?: "0 9 * * 1-5")
     }
 
+    LaunchedEffect(schedule, zoneId) {
+        val inferred = inferMode(schedule)
+        if (!(mode == ScheduleMode.WEEKLY && inferred == ScheduleMode.DAILY)) {
+            if (inferred != mode) {
+                mode = inferred
+            }
+        }
+        when (schedule) {
+            is Schedule.Once -> {
+                val datePart = schedule.at.substringBefore('T')
+                if (onceDateText != datePart) onceDateText = datePart
+                val timePart = schedule.at.substringAfter('T', "")
+                timePart.substringBefore(':').toIntOrNull()?.let { if (it in 0..23) clockHour = it }
+                timePart.substringAfter(':', "").toIntOrNull()?.let { if (it in 0..59) clockMinute = it }
+            }
+            is Schedule.Weekly -> {
+                schedule.time.substringBefore(':').toIntOrNull()?.let { if (it in 0..23) clockHour = it }
+                schedule.time.substringAfter(':', "").toIntOrNull()?.let { if (it in 0..59) clockMinute = it }
+                if (mode == ScheduleMode.WEEKLY || schedule.days.distinct().size < 7) {
+                    weeklyDays = schedule.days.toSet()
+                }
+            }
+            is Schedule.Every -> {
+                intervalMinutes = schedule.minutes
+                val zdt = Instant.ofEpochMilli(schedule.from.toLong()).atZone(zoneId)
+                everyFromHour = zdt.hour
+                everyFromMinute = zdt.minute
+            }
+            is Schedule.CronExpr -> {
+                if (cronText != schedule.expression) cronText = schedule.expression
+            }
+            is Schedule.Unknown -> Unit
+        }
+    }
+
     fun formatHHmm(h: Int, m: Int): String = "%02d:%02d".format(Locale.US, h.coerceIn(0, 23), m.coerceIn(0, 59))
 
     fun everyFromEpochMs(h: Int, m: Int): Double {
@@ -3310,6 +3344,7 @@ private fun ScheduleEditorCard(
                         ScheduleMode.CRON to "Cron",
                     ),
                     selected = mode,
+                    enabled = enabled,
                     onSelect = { m ->
                         mode = m
                         emitForMode(m)
@@ -3330,6 +3365,7 @@ private fun ScheduleEditorCard(
                                 placeholder = "2026-12-15",
                                 singleLine = true,
                                 monospace = true,
+                                enabled = enabled,
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 val today = LocalDate.now(zoneId)
@@ -3342,6 +3378,7 @@ private fun ScheduleEditorCard(
                                     FilterChipPill(
                                         label = label,
                                         selected = onceDateText == d,
+                                        enabled = enabled,
                                         onClick = {
                                             onceDateText = d
                                             emitForMode(ScheduleMode.ONCE)
@@ -3353,6 +3390,7 @@ private fun ScheduleEditorCard(
                                 hour = clockHour,
                                 minute = clockMinute,
                                 isZh = isZh,
+                                enabled = enabled,
                                 onChange = { h, m ->
                                     clockHour = h
                                     clockMinute = m
@@ -3367,6 +3405,7 @@ private fun ScheduleEditorCard(
                             hour = clockHour,
                             minute = clockMinute,
                             isZh = isZh,
+                            enabled = enabled,
                             onChange = { h, m ->
                                 clockHour = h
                                 clockMinute = m
@@ -3398,7 +3437,7 @@ private fun ScheduleEditorCard(
                                             .then(
                                                 if (picked) Modifier.border(1.5.dp, colors.control, pillShape) else Modifier,
                                             )
-                                            .clickable {
+                                            .clickable(enabled = enabled) {
                                                 weeklyDays = if (picked) weeklyDays - dayIdx else weeklyDays + dayIdx
                                                 emitForMode(ScheduleMode.WEEKLY)
                                             },
@@ -3410,7 +3449,7 @@ private fun ScheduleEditorCard(
                                                 fontSize = 12.sp,
                                                 fontWeight = if (picked) FontWeight.SemiBold else FontWeight.Medium,
                                             ),
-                                            color = if (picked) colors.primaryInk else colors.ink3,
+                                            color = if (!enabled) colors.disabled else if (picked) colors.primaryInk else colors.ink3,
                                             maxLines = 1,
                                             softWrap = false,
                                         )
@@ -3422,6 +3461,7 @@ private fun ScheduleEditorCard(
                                 hour = clockHour,
                                 minute = clockMinute,
                                 isZh = isZh,
+                                enabled = enabled,
                                 onChange = { h, m ->
                                     clockHour = h
                                     clockMinute = m
@@ -3459,6 +3499,7 @@ private fun ScheduleEditorCard(
                                     FilterChipPill(
                                         label = label,
                                         selected = intervalMinutes == mins,
+                                        enabled = enabled,
                                         onClick = {
                                             intervalMinutes = mins
                                             emitForMode(ScheduleMode.INTERVAL)
@@ -3473,6 +3514,7 @@ private fun ScheduleEditorCard(
                                 isZh = isZh,
                                 label = KettuStrings.t("Counted from"),
                                 showPresets = false,
+                                enabled = enabled,
                                 onChange = { h, m ->
                                     everyFromHour = h
                                     everyFromMinute = m
@@ -3494,6 +3536,7 @@ private fun ScheduleEditorCard(
                                 placeholder = "0 9 * * 1-5",
                                 singleLine = true,
                                 monospace = true,
+                                enabled = enabled,
                             )
                             Text(
                                 text = KettuStrings.t("minute hour day month weekday · * any · a-b range · a,b list · */n every n"),
@@ -3625,6 +3668,7 @@ private fun TimeOfDayPicker(
     onChange: (Int, Int) -> Unit,
     label: String = KettuStrings.t("Time"),
     showPresets: Boolean = true,
+    enabled: Boolean = true,
 ) {
     val colors = Palette.colors
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -3642,21 +3686,21 @@ private fun TimeOfDayPicker(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                StepperIconButton(label = "−", onClick = { onChange((hour + 23) % 24, minute) })
+                StepperIconButton(label = "−", enabled = enabled, onClick = { onChange((hour + 23) % 24, minute) })
                 Text(
                     text = "%02d".format(Locale.US, hour),
                     style = KettuType.mono.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.ink,
+                    color = if (enabled) colors.ink else colors.disabled,
                 )
-                StepperIconButton(label = "+", onClick = { onChange((hour + 1) % 24, minute) })
-                Text(text = ":", style = KettuType.mono, color = colors.ink2)
-                StepperIconButton(label = "−", onClick = { onChange(hour, (minute + 55) % 60) })
+                StepperIconButton(label = "+", enabled = enabled, onClick = { onChange((hour + 1) % 24, minute) })
+                Text(text = ":", style = KettuType.mono, color = if (enabled) colors.ink2 else colors.disabled)
+                StepperIconButton(label = "−", enabled = enabled, onClick = { onChange(hour, (minute + 55) % 60) })
                 Text(
                     text = "%02d".format(Locale.US, minute),
                     style = KettuType.mono.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.ink,
+                    color = if (enabled) colors.ink else colors.disabled,
                 )
-                StepperIconButton(label = "+", onClick = { onChange(hour, (minute + 5) % 60) })
+                StepperIconButton(label = "+", enabled = enabled, onClick = { onChange(hour, (minute + 5) % 60) })
             }
         }
         if (showPresets) {
@@ -3671,6 +3715,7 @@ private fun TimeOfDayPicker(
                     FilterChipPill(
                         label = presetLabel,
                         selected = hour == h && minute == m,
+                        enabled = enabled,
                         onClick = { onChange(h, m) },
                     )
                 }
@@ -3684,6 +3729,7 @@ private fun PermissionScopeSelector(
     scope: PermissionScope,
     onChange: (PermissionScope) -> Unit,
     isZh: Boolean,
+    enabled: Boolean = true,
 ) {
     val colors = Palette.colors
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -3699,6 +3745,7 @@ private fun PermissionScopeSelector(
                 PermissionScope.Level.COMMANDS to tr(isZh, "Commands", "执行命令"),
             ),
             selected = scope.level,
+            enabled = enabled,
             onSelect = { onChange(scope.copy(level = it)) },
         )
         Row(
@@ -3706,6 +3753,7 @@ private fun PermissionScopeSelector(
                 .fillMaxWidth()
                 .kettuSwitchRow(
                     checked = scope.web,
+                    enabled = enabled,
                     onCheckedChange = { onChange(scope.copy(web = it)) },
                 ),
             verticalAlignment = Alignment.CenterVertically,
@@ -3714,11 +3762,12 @@ private fun PermissionScopeSelector(
             Text(
                 text = tr(isZh, "Allow web search & fetch", "允许联网检索与抓取"),
                 style = KettuType.facts,
-                color = colors.ink2,
+                color = if (enabled) colors.ink2 else colors.disabled,
             )
             KettuSwitch(
                 checked = scope.web,
                 onCheckedChange = { onChange(scope.copy(web = it)) },
+                enabled = enabled,
                 decorative = true,
             )
         }
@@ -3730,6 +3779,7 @@ private fun TimeLimitSelector(
     minutes: Int,
     onChange: (Int) -> Unit,
     isZh: Boolean,
+    enabled: Boolean = true,
 ) {
     val colors = Palette.colors
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -3753,6 +3803,7 @@ private fun TimeLimitSelector(
                 FilterChipPill(
                     label = label,
                     selected = minutes == limit,
+                    enabled = enabled,
                     onClick = { onChange(limit) },
                 )
             }
@@ -4003,6 +4054,7 @@ private fun FilterChipPill(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
+    enabled: Boolean = true,
     leading: (@Composable () -> Unit)? = null,
 ) {
     val colors = Palette.colors
@@ -4013,10 +4065,10 @@ private fun FilterChipPill(
             .background(if (selected) colors.primaryBg else colors.subtle)
             .border(
                 0.5.dp,
-                if (selected) colors.control.copy(alpha = 0.35f) else colors.line,
+                if (selected) colors.control.copy(alpha = if (enabled) 0.35f else 0.18f) else colors.line,
                 shape,
             )
-            .clickable(onClick = onClick)
+            .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 11.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -4025,7 +4077,7 @@ private fun FilterChipPill(
         Text(
             text = label,
             style = KettuType.pill.copy(fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium),
-            color = if (selected) colors.primaryInk else colors.ink2,
+            color = if (!enabled) colors.disabled else if (selected) colors.primaryInk else colors.ink2,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -4061,6 +4113,7 @@ private fun PickerRow(
     label: String,
     value: String,
     leading: (@Composable () -> Unit)? = null,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     val colors = Palette.colors
@@ -4068,7 +4121,7 @@ private fun PickerRow(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(8.dp))
-            .clickable(onClick = onClick)
+            .clickable(enabled = enabled, onClick = onClick)
             .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -4079,12 +4132,16 @@ private fun PickerRow(
             Text(
                 text = value,
                 style = KettuType.rowTitle,
-                color = colors.ink,
+                color = if (enabled) colors.ink else colors.disabled,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        KettuIconView(KettuIcon.ChevronRight, size = 16.dp, tint = colors.faint)
+        KettuIconView(
+            KettuIcon.ChevronRight,
+            size = 16.dp,
+            tint = if (enabled) colors.faint else colors.disabled,
+        )
     }
 }
 
@@ -4097,6 +4154,7 @@ private fun LabeledTextField(
     singleLine: Boolean,
     monospace: Boolean = false,
     minHeightDp: Int = 42,
+    enabled: Boolean = true,
 ) {
     val colors = Palette.colors
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -4120,8 +4178,11 @@ private fun LabeledTextField(
             BasicTextField(
                 value = value,
                 onValueChange = onValueChange,
+                enabled = enabled,
                 singleLine = singleLine,
-                textStyle = (if (monospace) KettuType.mono else KettuType.body).copy(color = colors.ink),
+                textStyle = (if (monospace) KettuType.mono else KettuType.body).copy(
+                    color = if (enabled) colors.ink else colors.disabled,
+                ),
                 cursorBrush = SolidColor(colors.control),
                 modifier = Modifier.fillMaxWidth(),
             )

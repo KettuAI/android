@@ -71,6 +71,9 @@ internal class RoutineDetailAutoSaveCoordinator(
     private val fallbackErrorMessage: () -> String = {
         if (KettuStrings.isChinese()) "保存修改失败" else "Failed to save routine"
     },
+    private val offlineErrorMessage: () -> String = {
+        KettuStrings.t("Computer is offline")
+    },
 ) {
     companion object {
         const val DEFAULT_TEXT_DEBOUNCE_MS: Long = 700L
@@ -104,6 +107,7 @@ internal class RoutineDetailAutoSaveCoordinator(
     private var inFlightName: PendingTextSubmission? = null
     private var inFlightPrompt: PendingTextSubmission? = null
     private val inFlightFieldTokens = HashMap<TrackedField, Long>()
+    private var hasUnsubmittedScheduleDraft = false
     private var debounceJob: Job? = null
     private var deleted = false
     private var disposed = false
@@ -111,19 +115,24 @@ internal class RoutineDetailAutoSaveCoordinator(
     /** Active UI-scoped observer count (internal for testing leak-free disposal). */
     internal fun activeObserverCount(): Int = synchronized(observerLock) { observerJobs.size }
 
-    /** Applies a loaded or live-updated [Routine] snapshot without clobbering active text edits. */
+    /** Applies a loaded or live-updated [Routine] snapshot without clobbering active text edits or unsubmitted schedule drafts. */
     fun onRoutineSnapshot(loaded: Routine, forceSyncForm: Boolean = false) {
         if (disposed || deleted) return
         val cur = _state.value
-        val shouldSyncForm = forceSyncForm || !cur.formInitialized || !hasUnsyncedTextEdits(cur)
+        if (forceSyncForm) {
+            hasUnsubmittedScheduleDraft = false
+        }
+        val preserveTextEdits = !forceSyncForm && cur.formInitialized && hasUnsyncedTextEdits(cur)
+        val preserveScheduleDraft = !forceSyncForm && cur.formInitialized && hasActiveScheduleDraft(cur)
         _state.update { state ->
-            if (shouldSyncForm) {
-                state.syncedFrom(loaded)
+            if (!preserveTextEdits) {
+                val synced = state.syncedFrom(loaded)
+                if (preserveScheduleDraft) synced.copy(editSchedule = state.editSchedule) else synced
             } else {
                 state.copy(routine = loaded)
             }
         }
-        if (!shouldSyncForm && debounceJob?.isActive != true) {
+        if (preserveTextEdits && debounceJob?.isActive != true) {
             scheduleDebouncedTextFlush(restartExisting = false)
         }
     }
@@ -173,10 +182,26 @@ internal class RoutineDetailAutoSaveCoordinator(
         val prevState = _state.value
         val prevSaved = prevState.routine?.schedule
         val prevEdit = prevState.editSchedule
+        if (!host.isOnline) {
+            hasUnsubmittedScheduleDraft = false
+            if (schedule != prevEdit || (prevSaved != null && schedule != prevSaved)) {
+                if (prevSaved != null && prevEdit != prevSaved) {
+                    _state.update { it.copy(editSchedule = prevSaved) }
+                }
+                host.showGlobalToast(offlineErrorMessage())
+            }
+            return
+        }
         _state.update { it.copy(editSchedule = schedule) }
+        val isValid = schedule.problem(nowMs, zoneId) == null
+        if (!isValid) {
+            hasUnsubmittedScheduleDraft = schedule != prevSaved
+            return
+        }
+        hasUnsubmittedScheduleDraft = false
         val hasPendingSchedule = TrackedField.SCHEDULE in inFlightFieldTokens
         val changed = schedule != prevSaved || (hasPendingSchedule && schedule != prevEdit)
-        if (schedule.problem(nowMs, zoneId) == null && changed) {
+        if (changed) {
             commitChanges(listOf(RoutineChange.ScheduleChange(schedule)))
         }
     }
@@ -251,6 +276,9 @@ internal class RoutineDetailAutoSaveCoordinator(
     private fun hasUnsyncedTextEdits(cur: RoutineDetailFormState): Boolean =
         cur.hasTextEdits || inFlightName != null || inFlightPrompt != null
 
+    private fun hasActiveScheduleDraft(cur: RoutineDetailFormState): Boolean =
+        hasUnsubmittedScheduleDraft && host.isOnline && cur.editSchedule != cur.routine?.schedule
+
     private fun computePendingTextChanges(cur: RoutineDetailFormState): List<RoutineChange> {
         val base = cur.routine ?: return emptyList()
         if (!cur.formInitialized || !host.isOnline) return emptyList()
@@ -289,7 +317,17 @@ internal class RoutineDetailAutoSaveCoordinator(
     }
 
     private fun submitChanges(changes: List<RoutineChange>, observeInUi: Boolean): Boolean {
-        if (changes.isEmpty() || !host.isOnline) return false
+        if (changes.isEmpty()) return false
+        if (!host.isOnline) {
+            val nonTextFields = nonTextTrackedFields(changes)
+            if (nonTextFields.isNotEmpty()) {
+                rollbackNonTextFields(nonTextFields)
+                if (observeInUi) {
+                    host.showGlobalToast(offlineErrorMessage())
+                }
+            }
+            return false
+        }
         val token = ++nextToken
         recordInFlightFields(token, changes)
         val pending = host.updateRoutine(
@@ -350,6 +388,45 @@ internal class RoutineDetailAutoSaveCoordinator(
         }
     }
 
+    private fun nonTextTrackedFields(changes: List<RoutineChange>): Set<TrackedField> {
+        val fields = HashSet<TrackedField>()
+        for (change in changes) {
+            when (change) {
+                is RoutineChange.Name, is RoutineChange.Prompt -> Unit
+                is RoutineChange.Enabled -> fields.add(TrackedField.ENABLED)
+                is RoutineChange.ScheduleChange -> fields.add(TrackedField.SCHEDULE)
+                is RoutineChange.ProjectPath -> fields.add(TrackedField.PROJECT_PATH)
+                is RoutineChange.Agent -> {
+                    fields.add(TrackedField.AGENT)
+                    fields.add(TrackedField.OPTIONS)
+                }
+                is RoutineChange.Options -> fields.add(TrackedField.OPTIONS)
+                is RoutineChange.Scope -> fields.add(TrackedField.SCOPE)
+                is RoutineChange.TimeLimitMinutes -> fields.add(TrackedField.TIME_LIMIT)
+            }
+        }
+        return fields
+    }
+
+    private fun rollbackNonTextFields(fields: Set<TrackedField>) {
+        if (TrackedField.SCHEDULE in fields) {
+            hasUnsubmittedScheduleDraft = false
+        }
+        val confirmed = _state.value.routine ?: return
+        if (fields.isEmpty()) return
+        _state.update { cur ->
+            var next = cur
+            if (TrackedField.ENABLED in fields) next = next.copy(editEnabled = confirmed.enabled)
+            if (TrackedField.SCHEDULE in fields) next = next.copy(editSchedule = confirmed.schedule)
+            if (TrackedField.PROJECT_PATH in fields) next = next.copy(editProjectPath = confirmed.projectPath)
+            if (TrackedField.AGENT in fields) next = next.copy(editAgentId = confirmed.agentId)
+            if (TrackedField.OPTIONS in fields) next = next.copy(editOptions = confirmed.options)
+            if (TrackedField.SCOPE in fields) next = next.copy(editScope = confirmed.scope)
+            if (TrackedField.TIME_LIMIT in fields) next = next.copy(editTimeLimit = confirmed.timeLimitMinutes)
+            next
+        }
+    }
+
     private fun clearFieldTokenIfMatching(field: TrackedField, token: Long): Boolean {
         if (inFlightFieldTokens[field] != token) return false
         inFlightFieldTokens.remove(field)
@@ -380,11 +457,16 @@ internal class RoutineDetailAutoSaveCoordinator(
             }
         }
         _state.update { cur ->
+            val preserveScheduleDraft = hasActiveScheduleDraft(cur) && cur.editSchedule != updated.schedule
             cur.copy(
                 routine = updated,
-                // Keep ongoing text typing and newer in-flight non-text changes untouched.
+                // Keep ongoing text typing, unsubmitted schedule drafts, and newer in-flight non-text changes untouched.
                 editEnabled = if (TrackedField.ENABLED in inFlightFieldTokens) cur.editEnabled else updated.enabled,
-                editSchedule = if (TrackedField.SCHEDULE in inFlightFieldTokens) cur.editSchedule else updated.schedule,
+                editSchedule = if (TrackedField.SCHEDULE in inFlightFieldTokens || preserveScheduleDraft) {
+                    cur.editSchedule
+                } else {
+                    updated.schedule
+                },
                 editProjectPath = if (TrackedField.PROJECT_PATH in inFlightFieldTokens) cur.editProjectPath else updated.projectPath,
                 editAgentId = if (TrackedField.AGENT in inFlightFieldTokens) cur.editAgentId else updated.agentId,
                 editOptions = if (TrackedField.OPTIONS in inFlightFieldTokens) cur.editOptions else updated.options,
@@ -428,6 +510,9 @@ internal class RoutineDetailAutoSaveCoordinator(
         }
         val confirmed = _state.value.routine ?: return
         if (failedFields.isEmpty()) return
+        if (TrackedField.SCHEDULE in failedFields) {
+            hasUnsubmittedScheduleDraft = false
+        }
         _state.update { cur ->
             var next = cur
             if (TrackedField.NAME in failedFields && failedName != null && cur.editName.trim() == failedName) {
