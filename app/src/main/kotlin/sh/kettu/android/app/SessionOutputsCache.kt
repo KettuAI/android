@@ -32,10 +32,16 @@ internal class SessionOutputsCache(
 
     private val lock = Any()
     private val entries = LinkedHashMap<String, Entry>()
-    private val inFlight = HashMap<String, CompletableDeferred<SessionOutputs?>>()
+    private class Load(val stamp: Double, val deferred: CompletableDeferred<SessionOutputs?>) {
+        fun complete(value: SessionOutputs?) = deferred.complete(value)
+        val isCompleted get() = deferred.isCompleted
+    }
+    private val inFlight = HashMap<String, Load>()
     private val _outputs = MutableStateFlow<Map<String, SessionOutputs>>(emptyMap())
     val outputs: StateFlow<Map<String, SessionOutputs>> = _outputs.asStateFlow()
 
+    fun freshOutputs(id: String, stamp: Double) =
+        synchronized(lock) { entries[id]?.takeIf { it.sessionUpdatedAt == stamp }?.outputs }
     /** Returns true when [sessionId] has a cached entry matching [sessionUpdatedAt] (and within [maxAgeMs] if given). */
     fun isFresh(
         sessionId: String,
@@ -74,13 +80,19 @@ internal class SessionOutputsCache(
         scope: CoroutineScope? = null,
         loader: suspend () -> SessionOutputs,
     ): SessionOutputs? {
-        var owned: CompletableDeferred<SessionOutputs?>? = null
+        var owned: Load? = null
         val waitOn: CompletableDeferred<SessionOutputs?> = synchronized(lock) {
+            if (!sessionUpdatedAt.isFinite()) return null
+            val cached = entries[sessionId]
+            if (!force && cached != null && cached.sessionUpdatedAt > sessionUpdatedAt) return cached.outputs
             if (!force && isFreshLocked(sessionId, sessionUpdatedAt, maxAgeMs)) {
                 return _outputs.value[sessionId]
             }
-            inFlight[sessionId] ?: CompletableDeferred<SessionOutputs?>().also { created ->
-                inFlight[sessionId] = created
+            val pending = inFlight[sessionId]
+            if (!force && pending != null && pending.stamp >= sessionUpdatedAt) return@synchronized pending.deferred
+            CompletableDeferred<SessionOutputs?>().also {
+                val created = Load(sessionUpdatedAt, it)
+                if (pending == null || pending.stamp <= sessionUpdatedAt) inFlight[sessionId] = created
                 owned = created
             }
         }
@@ -115,7 +127,7 @@ internal class SessionOutputsCache(
                 }
             }
             if (scope != null) {
-                val job = scope.launch { runLoad() }
+                val job = scope.launch { kotlinx.coroutines.withTimeoutOrNull(30_000L) { runLoad() } }
                 job.invokeOnCompletion {
                     if (!created.isCompleted) {
                         synchronized(lock) {
@@ -137,6 +149,7 @@ internal class SessionOutputsCache(
      */
     fun invalidateStamps() {
         synchronized(lock) {
+            inFlight.clear()
             if (entries.isEmpty()) return
             for (key in entries.keys.toList()) {
                 val current = entries[key] ?: continue
@@ -216,6 +229,7 @@ internal class SessionOutputsCache(
         sessionUpdatedAt: Double,
     ): Map<String, SessionOutputs>? {
         val existing = entries[sessionId]
+        if (!sessionUpdatedAt.isFinite() || (existing?.sessionUpdatedAt ?: Double.NaN) > sessionUpdatedAt) return null
         entries.remove(sessionId)
         entries[sessionId] = Entry(
             outputs = outputs,

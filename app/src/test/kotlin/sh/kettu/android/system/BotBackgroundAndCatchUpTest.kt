@@ -500,7 +500,6 @@ class BotBackgroundAndCatchUpTest {
             sessionId = "s-a-rc",
             botId = "bot-a",
             title = "Release Pilot · v0.0.43",
-            fallbackBody = "",
             agentId = "claude-code",
             endedAtMs = 10_000L,
             replyKey = "turn:10000:end_turn",
@@ -510,7 +509,6 @@ class BotBackgroundAndCatchUpTest {
             sessionId = "s-b-main",
             botId = "bot-b",
             title = "CI On-Call",
-            fallbackBody = "",
             agentId = "codex",
             endedAtMs = 20_000L,
             replyKey = "turn:20000:end_turn",
@@ -797,6 +795,7 @@ class BotBackgroundAndCatchUpTest {
                             put("status", "ready")
                             put("attention", "unread")
                             put("origin", "bot_main")
+                            put("description", "Previous task")
                             put("updatedAt", 1_100_000.0)
                             put("bot", jsonObj("botId" to "bot-1", "role" to "main"))
                             put("lastTurn", jsonObj("reason" to "end_turn", "endedAt" to 1_100_000.0))
@@ -830,6 +829,10 @@ class BotBackgroundAndCatchUpTest {
             }
             assertEquals(1, deliveredBatches.size)
             assertEquals(listOf("s-bot-1"), deliveredBatches[0].map { it.sessionId })
+            val fallback = BotReplyCatchUpTracker.buildNotificationPlan(
+                hostModel.id, "BotMac", deliveredBatches.single(), showsDetails = true,
+            ) as BotReplyNotificationPlan.Single
+            assertEquals(KettuStrings.t("New reply"), fallback.item.body)
 
             // Bot work finished -> background keep-alive can now release.
             assertEquals(
