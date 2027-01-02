@@ -30,6 +30,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -614,11 +615,14 @@ internal fun HomeProjectContextMenu(
         )
     }
 
+    val canManageProject = item.canManageRegisteredProject
+    val canPinOrSort = item.canPinOrSortOnHost
+
     DropdownMenu(
         expanded = expanded,
         onDismissRequest = onDismiss,
     ) {
-        if (showOpenProject) {
+        if (showOpenProject || !canPinOrSort) {
             DropdownMenuItem(
                 text = { Text(KettuStrings.t("Open project"), style = KettuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.ink) },
                 leadingIcon = { KettuIconView(icon = KettuIcon.FolderOpen, size = 16.dp, tint = colors.ink) },
@@ -628,15 +632,17 @@ internal fun HomeProjectContextMenu(
                 },
             )
         }
-        DropdownMenuItem(
-            text = { Text(KettuStrings.t("New session"), style = KettuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.ink) },
-            leadingIcon = { KettuIconView(icon = KettuIcon.NewSession, size = 16.dp, tint = colors.ink) },
-            enabled = online && item.project?.missing != true,
-            onClick = {
-                onDismiss()
-                onNewSession()
-            },
-        )
+        if (item.canStartSession) {
+            DropdownMenuItem(
+                text = { Text(KettuStrings.t("New session"), style = KettuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.ink) },
+                leadingIcon = { KettuIconView(icon = KettuIcon.NewSession, size = 16.dp, tint = colors.ink) },
+                enabled = online && item.project?.missing != true,
+                onClick = {
+                    onDismiss()
+                    onNewSession()
+                },
+            )
+        }
         DropdownMenuItem(
             text = { Text(KettuStrings.t("Mark all as read"), style = KettuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.ink) },
             leadingIcon = { KettuIconView(icon = KettuIcon.CheckDouble, size = 16.dp, tint = colors.ink) },
@@ -647,34 +653,36 @@ internal fun HomeProjectContextMenu(
             },
         )
 
-        HorizontalDivider(thickness = 0.5.dp, color = colors.line)
+        if (canPinOrSort) {
+            HorizontalDivider(thickness = 0.5.dp, color = colors.line)
 
-        PinMenuDropdownEntry(
-            spec = pinSpec,
-            enabled = online,
-            onDismissParent = onDismiss,
-            onOpenPlaces = { pinSubmenuOpen = true },
-            onPickPlace = { place -> onPinPlace(place) },
-            onUnpin = { onPinPlace(null) },
-        )
+            PinMenuDropdownEntry(
+                spec = pinSpec,
+                enabled = online,
+                onDismissParent = onDismiss,
+                onOpenPlaces = { pinSubmenuOpen = true },
+                onPickPlace = { place -> onPinPlace(place) },
+                onUnpin = { onPinPlace(null) },
+            )
 
-        DropdownMenuItem(
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                    Text(KettuStrings.t("Sort by"), style = KettuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.ink)
-                    Text(sessionSortLabel(item.currentSessionSort), style = KettuType.facts, color = colors.ink3)
-                }
-            },
-            leadingIcon = { KettuIconView(icon = KettuIcon.Sort, size = 16.dp, tint = colors.ink) },
-            trailingIcon = { KettuIconView(icon = KettuIcon.ChevronRight, size = 14.dp, tint = colors.faint) },
-            enabled = online,
-            onClick = {
-                onDismiss()
-                sortSubmenuOpen = true
-            },
-        )
+            DropdownMenuItem(
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                        Text(KettuStrings.t("Sort by"), style = KettuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.ink)
+                        Text(sessionSortLabel(item.currentSessionSort), style = KettuType.facts, color = colors.ink3)
+                    }
+                },
+                leadingIcon = { KettuIconView(icon = KettuIcon.Sort, size = 16.dp, tint = colors.ink) },
+                trailingIcon = { KettuIconView(icon = KettuIcon.ChevronRight, size = 14.dp, tint = colors.faint) },
+                enabled = online,
+                onClick = {
+                    onDismiss()
+                    sortSubmenuOpen = true
+                },
+            )
+        }
 
-        if (item.project != null) {
+        if (canManageProject && item.project != null) {
             DropdownMenuItem(
                 text = { Text(KettuStrings.t("Edit project…"), style = KettuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.ink) },
                 leadingIcon = { KettuIconView(icon = KettuIcon.Edit, size = 16.dp, tint = colors.ink) },
@@ -723,7 +731,7 @@ internal fun HomeProjectContextMenu(
             )
         }
 
-        if (item.project != null) {
+        if (canManageProject && item.project != null) {
             HorizontalDivider(thickness = 0.5.dp, color = colors.line)
             DropdownMenuItem(
                 text = { Text(KettuStrings.t("Files"), style = KettuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.ink) },
@@ -767,17 +775,19 @@ internal fun HomeProjectContextMenu(
             }
         }
 
-        if (item.project != null) {
+        if (canManageProject && item.project != null) {
             HorizontalDivider(thickness = 0.5.dp, color = colors.line)
-            DropdownMenuItem(
-                text = { Text(KettuStrings.t("Archive project…"), style = KettuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.ink) },
-                leadingIcon = { KettuIconView(icon = KettuIcon.Archive, size = 16.dp, tint = colors.ink) },
-                enabled = online,
-                onClick = {
-                    onDismiss()
-                    onArchiveProject()
-                },
-            )
+            if (item.canArchiveRegisteredProject) {
+                DropdownMenuItem(
+                    text = { Text(KettuStrings.t("Archive project…"), style = KettuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.ink) },
+                    leadingIcon = { KettuIconView(icon = KettuIcon.Archive, size = 16.dp, tint = colors.ink) },
+                    enabled = online,
+                    onClick = {
+                        onDismiss()
+                        onArchiveProject()
+                    },
+                )
+            }
             DropdownMenuItem(
                 text = { Text(KettuStrings.t("Remove project…"), style = KettuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.danger) },
                 leadingIcon = { KettuIconView(icon = KettuIcon.Trash, size = 16.dp, tint = colors.danger) },
@@ -790,7 +800,7 @@ internal fun HomeProjectContextMenu(
         }
     }
 
-    if (pinSubmenuOpen && pinSpec is PinMenuSpec.Places) {
+    if (canPinOrSort && pinSubmenuOpen && pinSpec is PinMenuSpec.Places) {
         PinPlacesDropdownMenu(
             expanded = pinSubmenuOpen,
             spec = pinSpec,
@@ -801,7 +811,7 @@ internal fun HomeProjectContextMenu(
         )
     }
 
-    if (sortSubmenuOpen) {
+    if (canPinOrSort && sortSubmenuOpen) {
         DropdownMenu(
             expanded = sortSubmenuOpen,
             onDismissRequest = { sortSubmenuOpen = false },
@@ -846,7 +856,22 @@ internal fun ArchiveProjectConfirmDialog(
 ) {
     val colors = Palette.colors
     val scope = rememberCoroutineScope()
+    val hostState by host.state.collectAsState()
     var working by remember { mutableStateOf(false) }
+
+    // If another device/actor archives the project while this confirmation dialog is idle,
+    // dismiss it automatically. Keep an in-flight archive composed so its success callback runs.
+    val archivedExternally = remember(hostState.projects, project.path) {
+        val targetKey = normalizeProjectPathKey(project.path)
+        val matches = hostState.projects.filter {
+            it.path == project.path || (targetKey.isNotEmpty() && normalizeProjectPathKey(it.path) == targetKey)
+        }
+        val resolved = matches.firstOrNull { it.archivedAt == null } ?: matches.firstOrNull()
+        resolved?.archivedAt != null
+    }
+    LaunchedEffect(archivedExternally, working) {
+        if (archivedExternally && !working) onDismiss()
+    }
 
     AlertDialog(
         onDismissRequest = { if (!working) onDismiss() },

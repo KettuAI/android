@@ -213,6 +213,7 @@ import sh.kettu.kit.model.HostCache
 import sh.kettu.kit.model.HostDetails
 import sh.kettu.kit.model.HostDiagnosticsStatus
 import sh.kettu.kit.model.HostEventMessage
+import sh.kettu.kit.model.HostFolderPath
 import sh.kettu.kit.model.HostLoad
 import sh.kettu.kit.model.HostLoadProtocol
 import sh.kettu.kit.model.HostSettings
@@ -553,21 +554,69 @@ data class HostUiState(
     fun waitingBotWorkCount(botId: String): Int =
         waitingBotWorkSessions.count { it.bot?.botId == botId }
 
+    /** Lazily cached project ownership index shared across Home, permission badges, and archives. */
+    val projectOwnerIndex: HostFolderPath.ProjectOwnerIndex by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        HostFolderPath.ProjectOwnerIndex.from(projects)
+    }
+
     /**
      * Count of non-archived sessions waiting for user permission on this host, optionally
      * scoped to a single project or to No project (scratch) sessions.
      */
-    fun cachedPermissionCount(inProject: String? = null, noProjectOnly: Boolean = false): Int =
-        sessions.count { s ->
+    fun cachedPermissionCount(inProject: String? = null, noProjectOnly: Boolean = false): Int {
+        val useProjectScope = !noProjectOnly && inProject != null
+        val targetKey = if (useProjectScope) {
+            projectOwnerIndex.resolveTargetKey(inProject)
+        } else {
+            ""
+        }
+        return sessions.count { s ->
             s.prepared == null &&
                 !isSessionArchived(s.id) &&
                 (s.permissionCount > 0 || s.attention == SessionAttention.PERMISSION) &&
                 when {
                     noProjectOnly -> s.scratch
-                    inProject != null -> !s.scratch && s.projectPath == inProject
+                    useProjectScope -> !s.scratch && projectOwnerIndex.resolveSessionKey(
+                        projectPath = s.projectPath,
+                        projectOwner = s.projectOwner,
+                    ) == targetKey
                     else -> true
                 }
         }
+    }
+
+    /** Returns `(unreadSessionIds, unreadTaskIds)` assigned to [projectPath] (or No project). */
+    internal fun unreadIdsForProject(
+        projectPath: String?,
+        scratchOnly: Boolean = false,
+    ): Pair<List<String>, List<String>> {
+        val useProjectScope = !scratchOnly && projectPath != null
+        val targetKey = if (useProjectScope) {
+            projectOwnerIndex.resolveTargetKey(projectPath)
+        } else {
+            ""
+        }
+        val unreadSessionIds = sessions.filter { s ->
+            s.prepared == null &&
+                !isSessionArchived(s.id) &&
+                s.attention == SessionAttention.UNREAD &&
+                when {
+                    scratchOnly -> s.scratch
+                    useProjectScope -> !s.scratch && projectOwnerIndex.resolveSessionKey(
+                        projectPath = s.projectPath,
+                        projectOwner = s.projectOwner,
+                    ) == targetKey
+                    else -> false
+                }
+        }.map { it.id }
+        val unreadTaskIds = if (scratchOnly) emptyList() else tasks.filter { t ->
+            t.archivedAt == null &&
+                t.unread &&
+                useProjectScope &&
+                projectOwnerIndex.resolveSessionKey(t.projectPath, projectOwner = null) == targetKey
+        }.map { it.id }
+        return unreadSessionIds to unreadTaskIds
+    }
     /** 主机最近一次上报的更新状态。 */
     val updateStatus: HostUpdateStatus?
         get() = updateTracker.status
@@ -3772,17 +3821,17 @@ class HostModel(
     }
 
     /** Marks every unread session/task in a project (or No project) as read. */
-    fun markProjectAllRead(projectPath: String?, scratchOnly: Boolean = false) {
-        val snap = _state.value
-        val unreadSessionIds = snap.sessions.filter { s ->
-            s.prepared == null &&
-                !snap.isSessionArchived(s.id) &&
-                s.attention == SessionAttention.UNREAD &&
-                (if (scratchOnly) s.scratch else (!s.scratch && s.projectPath == projectPath))
-        }.map { it.id }
-        val unreadTaskIds = if (scratchOnly) emptyList() else snap.tasks.filter { t ->
-            t.archivedAt == null && t.unread && t.projectPath == projectPath
-        }.map { it.id }
+    fun markProjectAllRead(
+        projectPath: String?,
+        scratchOnly: Boolean = false,
+        sessionIds: Collection<String>? = null,
+        taskIds: Collection<String>? = null,
+    ) {
+        val (unreadSessionIds, unreadTaskIds) = if (sessionIds != null || taskIds != null) {
+            sessionIds.orEmpty().distinct() to taskIds.orEmpty().distinct()
+        } else {
+            _state.value.unreadIdsForProject(projectPath = projectPath, scratchOnly = scratchOnly)
+        }
         if (unreadSessionIds.isEmpty() && unreadTaskIds.isEmpty()) return
         scope.launch {
             coroutineScope {

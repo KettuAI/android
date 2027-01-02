@@ -12,7 +12,7 @@ import sh.kettu.android.system.BackgroundWords
 import sh.kettu.android.ui.common.HostLinkVisual
 import sh.kettu.android.ui.common.LazyListKeyUtils
 import sh.kettu.android.ui.home.HomeNode
-import sh.kettu.android.ui.home.buildHostHomeTree
+import sh.kettu.android.ui.home.hostHomeDerivedCache
 import sh.kettu.android.ui.home.displayTitle
 import sh.kettu.android.ui.requests.buildPermissionRequestPresentation
 import sh.kettu.android.ui.requests.requestHeadline
@@ -172,7 +172,9 @@ internal fun buildOverviewNodes(
     hosts: List<Pair<HostModel, HostUiState>>,
 ): List<HomeNode> {
     val raw = hosts.flatMap { (host, state) ->
-        buildHostHomeTree(host, state)
+        val cached = hostHomeDerivedCache(host, state)
+        val waitingBotTasks = cached.hiddenBotTaskNodes.filter { it.needsYou }
+        if (waitingBotTasks.isEmpty()) cached.tree else cached.tree + waitingBotTasks
     }.sortedByDescending { it.updatedAt }
     return LazyListKeyUtils.deduplicateByKey(raw) { it.stableListKey }
 }

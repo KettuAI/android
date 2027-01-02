@@ -58,7 +58,7 @@ import sh.kettu.android.ui.common.deliverableFileDisplayName
 import sh.kettu.android.ui.common.openDeliverableFile
 import sh.kettu.android.ui.home.HomeChild
 import sh.kettu.android.ui.home.HomeNode
-import sh.kettu.android.ui.home.buildHostHomeTree
+import sh.kettu.android.ui.home.buildHostAttentionTree
 import sh.kettu.android.ui.home.displayTitle
 import sh.kettu.android.ui.home.formatRelativeClock
 import sh.kettu.android.ui.home.formatShortAgo
@@ -183,7 +183,7 @@ fun OverviewDetailScreen(
     val hostOutputs = host?.sessionOutputs?.collectAsState()?.value.orEmpty()
     val node = remember(host, hostState, parentId) {
         if (host != null && hostState != null) {
-            buildHostHomeTree(host, hostState).firstOrNull { it.parentId == parentId }
+            buildHostAttentionTree(host, hostState).firstOrNull { it.parentId == parentId }
         } else {
             null
         }
@@ -222,7 +222,7 @@ fun OverviewDetailScreen(
 
     LaunchedEffect(hostId, parentId, hostState.linkVisual, hostState.connectionEpoch) {
         if (hostState.linkVisual != HostLinkVisual.Online) return@LaunchedEffect
-        val target = buildHostHomeTree(host, hostState).firstOrNull { it.parentId == parentId } ?: return@LaunchedEffect
+        val target = buildHostAttentionTree(host, hostState).firstOrNull { it.parentId == parentId } ?: return@LaunchedEffect
         if (target.session != null) {
             host.fetchSessionOutputsIfNeeded(
                 sessionId = target.session.id,

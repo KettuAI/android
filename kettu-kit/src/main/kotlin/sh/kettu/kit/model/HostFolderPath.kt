@@ -261,4 +261,207 @@ object HostFolderPath {
         }
         return if (platform == HostFolderPlatform.WINDOWS) trimmed.lowercase(Locale.ROOT) else trimmed
     }
+
+    /**
+     * Normalizes a POSIX or Windows project path for cross-field matching (`project.path`,
+     * `project.folders`, `project.repositories`, `session.projectPath`, and `session.projectOwner`).
+     */
+    fun normalizeProjectPathKey(path: String): String {
+        val trimmed = path.trim()
+        if (trimmed.isEmpty()) return ""
+        val isAsciiDrive = trimmed.length >= 2 &&
+            trimmed[1] == ':' &&
+            (trimmed[0] in 'A'..'Z' || trimmed[0] in 'a'..'z')
+        val isBackslashUnc = trimmed.startsWith("\\\\")
+        val isForwardUnc = trimmed.startsWith("//") && trimmed.length > 2 && trimmed[2] != '/'
+        if (isBackslashUnc || isForwardUnc) {
+            val unified = trimmed.replace('\\', '/')
+            val remainder = unified.trimStart('/').trimEnd('/')
+            return if (remainder.isEmpty()) "//" else "//$remainder".lowercase(Locale.ROOT)
+        }
+        val isWindows = isAsciiDrive || ('\\' in trimmed && !trimmed.startsWith("/"))
+        if (isWindows) {
+            val unified = trimmed.replace('\\', '/')
+            val collapsed = unified.trimEnd('/')
+            val base = when {
+                collapsed.length == 2 && collapsed[1] == ':' -> "$collapsed/"
+                collapsed.isEmpty() -> "/"
+                else -> collapsed
+            }
+            return base.lowercase(Locale.ROOT)
+        }
+        val collapsed = trimmed.trimEnd('/')
+        return collapsed.ifEmpty { "/" }
+    }
+
+    /** Resolved canonical bucket for a session/task path within a [ProjectOwnerIndex]. */
+    data class ResolvedProjectOwner(
+        val key: String,
+        val representativePath: String,
+        val isCanonicalOwner: Boolean,
+        val isArchivedOwner: Boolean = false,
+    )
+
+    /**
+     * Primary-path-first, idempotent project ownership index shared across Home row grouping,
+     * permission badges, mark-all-read, and archived session counting/filtering/faceting.
+     *
+     * Precedence mirrors Home's grouping:
+     * 1. Active projects (`archivedAt == null`, primary -> explicit folders -> discovered repos),
+     *    checked against `projectPath` then `projectOwner`.
+     * 2. Archived projects (`archivedAt != null`, primary -> explicit folders -> discovered repos),
+     *    checked against `projectPath` then `projectOwner`. When an archived project's primary path
+     *    is already owned by an active project, its unclaimed folders/repos promote to that active
+     *    owner so every mapped value stays a fixed point (`resolveTargetKey(representativePath) == key`)
+     *    and Home rows, badges, and archived counts/filters always agree 1:1.
+     */
+    class ProjectOwnerIndex private constructor(
+        private val activeOwnerByKey: Map<String, String>,
+        private val archivedOwnerByKey: Map<String, String>,
+    ) {
+        /** Resolves a session or task to its owning project bucket key and representative path. */
+        fun resolveSessionBucket(
+            projectPath: String,
+            projectOwner: String?,
+        ): ResolvedProjectOwner {
+            val normPath = normalizeProjectPathKey(projectPath)
+            val normOwner = projectOwner?.let(::normalizeProjectPathKey).orEmpty()
+            val activePrimary = (if (normPath.isNotEmpty()) activeOwnerByKey[normPath] else null)
+                ?: (if (normOwner.isNotEmpty()) activeOwnerByKey[normOwner] else null)
+            if (activePrimary != null) {
+                val key = normalizeProjectPathKey(activePrimary).ifEmpty { activePrimary }
+                return ResolvedProjectOwner(
+                    key = key,
+                    representativePath = activePrimary,
+                    isCanonicalOwner = true,
+                    isArchivedOwner = false,
+                )
+            }
+            val archivedPrimary = (if (normPath.isNotEmpty()) archivedOwnerByKey[normPath] else null)
+                ?: (if (normOwner.isNotEmpty()) archivedOwnerByKey[normOwner] else null)
+            if (archivedPrimary != null) {
+                val key = normalizeProjectPathKey(archivedPrimary).ifEmpty { archivedPrimary }
+                return ResolvedProjectOwner(
+                    key = key,
+                    representativePath = archivedPrimary,
+                    isCanonicalOwner = true,
+                    isArchivedOwner = true,
+                )
+            }
+            val preferredRaw = projectOwner?.takeIf { it.isNotBlank() } ?: projectPath
+            val key = normalizeProjectPathKey(preferredRaw).ifEmpty { preferredRaw }
+            return ResolvedProjectOwner(
+                key = key,
+                representativePath = preferredRaw,
+                isCanonicalOwner = false,
+                isArchivedOwner = false,
+            )
+        }
+
+        /** Resolves a session or task to its normalized owning project key. */
+        fun resolveSessionKey(projectPath: String, projectOwner: String?): String =
+            resolveSessionBucket(projectPath, projectOwner).key
+
+        /** Resolves a target/filter project path to its canonical owner path when registered. */
+        fun resolveTargetPath(targetPath: String): String {
+            val normTarget = normalizeProjectPathKey(targetPath)
+            if (normTarget.isEmpty()) return targetPath
+            return activeOwnerByKey[normTarget] ?: archivedOwnerByKey[normTarget] ?: targetPath
+        }
+
+        /** Resolves a target/filter project path to the same normalized key used for sessions. */
+        fun resolveTargetKey(targetPath: String): String {
+            val normTarget = normalizeProjectPathKey(targetPath)
+            val ownedPrimary = if (normTarget.isNotEmpty()) {
+                activeOwnerByKey[normTarget] ?: archivedOwnerByKey[normTarget]
+            } else {
+                null
+            }
+            return if (ownedPrimary != null) {
+                normalizeProjectPathKey(ownedPrimary).ifEmpty { ownedPrimary }
+            } else {
+                normTarget.ifEmpty { targetPath }
+            }
+        }
+
+        companion object {
+            fun from(projects: List<Project>): ProjectOwnerIndex {
+                if (projects.isEmpty()) return ProjectOwnerIndex(emptyMap(), emptyMap())
+                val activeMap = HashMap<String, String>(projects.size * 2)
+                val archivedMap = HashMap<String, String>()
+                val active = projects.filter { it.archivedAt == null }
+                val archived = projects.filter { it.archivedAt != null }
+
+                // Active pass: primary -> explicit folders -> discovered repos.
+                for (project in active) {
+                    normalizeProjectPathKey(project.path)
+                        .takeIf { it.isNotEmpty() }
+                        ?.let { activeMap.putIfAbsent(it, project.path) }
+                }
+                for (project in active) {
+                    val primaryKey = normalizeProjectPathKey(project.path)
+                    if (primaryKey.isEmpty()) continue
+                    val canonicalOwner = activeMap[primaryKey] ?: project.path
+                    for (folder in project.folders.orEmpty()) {
+                        normalizeProjectPathKey(folder)
+                            .takeIf { it.isNotEmpty() }
+                            ?.let { activeMap.putIfAbsent(it, canonicalOwner) }
+                    }
+                }
+                for (project in active) {
+                    val primaryKey = normalizeProjectPathKey(project.path)
+                    if (primaryKey.isEmpty()) continue
+                    val canonicalOwner = activeMap[primaryKey] ?: project.path
+                    for (repo in project.repositories.orEmpty()) {
+                        normalizeProjectPathKey(repo.path)
+                            .takeIf { it.isNotEmpty() }
+                            ?.let { activeMap.putIfAbsent(it, canonicalOwner) }
+                    }
+                }
+
+                // Archived pass: primary -> explicit folders -> discovered repos.
+                // Keys already owned by an active project stay in activeMap; keys owned by another
+                // archived project stay in archivedMap so the two maps remain strictly disjoint.
+                // If an archived project's primary path is already owned by an active project,
+                // promote its unclaimed folders/repos to that active owner to keep idempotence.
+                for (project in archived) {
+                    val key = normalizeProjectPathKey(project.path)
+                    if (key.isNotEmpty() && key !in activeMap) {
+                        archivedMap.putIfAbsent(key, project.path)
+                    }
+                }
+                for (project in archived) {
+                    val primaryKey = normalizeProjectPathKey(project.path)
+                    if (primaryKey.isEmpty()) continue
+                    val activeAlias = activeMap[primaryKey]
+                    val archivedCanonical = archivedMap[primaryKey] ?: project.path
+                    for (folder in project.folders.orEmpty()) {
+                        val key = normalizeProjectPathKey(folder)
+                        if (key.isEmpty() || key in activeMap || key in archivedMap) continue
+                        if (activeAlias != null) {
+                            activeMap.putIfAbsent(key, activeAlias)
+                        } else {
+                            archivedMap.putIfAbsent(key, archivedCanonical)
+                        }
+                    }
+                }
+                for (project in archived) {
+                    val primaryKey = normalizeProjectPathKey(project.path)
+                    if (primaryKey.isEmpty()) continue
+                    val activeAlias = activeMap[primaryKey]
+                    val archivedCanonical = archivedMap[primaryKey] ?: project.path
+                    for (repo in project.repositories.orEmpty()) {
+                        val key = normalizeProjectPathKey(repo.path)
+                        if (key.isEmpty() || key in activeMap || key in archivedMap) continue
+                        if (activeAlias != null) {
+                            activeMap.putIfAbsent(key, activeAlias)
+                        } else {
+                            archivedMap.putIfAbsent(key, archivedCanonical)
+                        }
+                    }
+                }
+                return ProjectOwnerIndex(activeOwnerByKey = activeMap, archivedOwnerByKey = archivedMap)
+            }
+        }
+    }
 }

@@ -195,7 +195,7 @@ internal data class HomeProjectsSnapshot(
                         ),
                     )
                 }
-                for (node in buildHostHomeTree(host, state)) {
+                for (node in buildHostAttentionTree(host, state)) {
                     val session = node.session
                     val task = node.task
                     val pinnedAt = session?.pinnedAt ?: task?.pinnedAt

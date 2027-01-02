@@ -14,13 +14,19 @@ import sh.kettu.android.app.HostUiState
 import sh.kettu.android.app.NeedItem
 import sh.kettu.android.app.RequestStore
 import sh.kettu.android.ui.common.HostLinkVisual
+import sh.kettu.android.ui.overview.buildOverviewNodes
+import sh.kettu.android.ui.overview.computeOverviewAttentionCount
 import sh.kettu.kit.client.FixtureChannel
+import sh.kettu.kit.model.BotSessionRef
+import sh.kettu.kit.model.BotView
 import sh.kettu.kit.model.HeldByUser
+import sh.kettu.kit.model.Project
 import sh.kettu.kit.model.SessionAttention
 import sh.kettu.kit.model.SessionOrigin
 import sh.kettu.kit.model.SessionStatus
 import sh.kettu.kit.model.SessionSummary
 import sh.kettu.kit.model.StepState
+import sh.kettu.kit.model.TaskFrom
 import sh.kettu.kit.model.TaskStatus
 import sh.kettu.kit.model.TaskStepSummary
 import sh.kettu.kit.model.TaskSummary
@@ -327,5 +333,111 @@ class WorkflowTaskNeedsYouTest {
         assertEquals(0, heldDerived.needsCount)
         assertTrue(RequestStore(scope).collectItems(listOf(host), mapOf(host.id to heldState), emptyMap(), RequestStore.Snapshot()).isEmpty())
         assertTrue(aggregateHome(host, heldState).isEmpty())
+    }
+
+    @Test
+    fun `waiting Bot workspace workflow task stays hidden from Home projects while preserving Needs you counts and RequestStore`() {
+        val host = testHost()
+        val regularProject = Project(path = "/work/quantdesk", name = "quantdesk")
+        val botWorkspace = "/home/demo/.local/share/kettu/bots/bot-878ebbaa5957/workspace"
+        val botMain = SessionSummary(
+            id = "sess-bot-main",
+            agentId = "antigravity",
+            projectPath = botWorkspace,
+            title = "Bot chat",
+            status = SessionStatus.READY,
+            origin = SessionOrigin.BOT_MAIN,
+            bot = BotSessionRef(botId = "bot-878ebbaa5957", role = BotSessionRef.Role.MAIN),
+            createdAt = 1_000.0,
+            updatedAt = 1_500.0,
+        )
+        val reviewStepSession = SessionSummary(
+            id = "sess-bot-design",
+            agentId = "codex",
+            projectPath = botWorkspace,
+            title = "Design step",
+            status = SessionStatus.READY,
+            origin = SessionOrigin.TASK,
+            createdAt = 1_550.0,
+            updatedAt = 1_800.0,
+        )
+        val waitingStepSession = SessionSummary(
+            id = "sess-bot-step",
+            agentId = "codex",
+            projectPath = botWorkspace,
+            title = "Build step",
+            status = SessionStatus.AWAITING_PERMISSION,
+            permissionCount = 1,
+            attention = SessionAttention.PERMISSION,
+            origin = SessionOrigin.TASK,
+            createdAt = 1_600.0,
+            updatedAt = 2_000.0,
+        )
+        val botTask = TaskSummary(
+            id = "task-bot-waiting",
+            projectPath = botWorkspace,
+            title = "Bot workflow awaiting approval",
+            workflowId = "wf-1",
+            workflowName = "Feature flow",
+            status = TaskStatus.RUNNING,
+            steps = listOf(
+                step("design", sessionId = reviewStepSession.id),
+                step("build", sessionId = waitingStepSession.id),
+            ),
+            at = 2,
+            needsYou = true,
+            needKinds = listOf("asking", "review"),
+            from = TaskFrom(sessionId = botMain.id),
+            createdAt = 1_550.0,
+            updatedAt = 2_000.0,
+        )
+        val state = HostUiState(
+            id = host.id,
+            name = host.knownHost.name,
+            linkVisual = HostLinkVisual.Online,
+            projects = listOf(regularProject),
+            sessions = listOf(botMain, reviewStepSession, waitingStepSession),
+            tasks = listOf(botTask),
+            bots = listOf(BotView(id = "bot-878ebbaa5957", name = "QDesk", mainSessionId = botMain.id, needsYouCount = 0)),
+            loaded = true,
+        )
+
+        // Excluded from normal Home tree and project rows (no bogus `workspace` project row).
+        val derived = hostHomeDerivedCache(host, state)
+        assertTrue(derived.tree.isEmpty())
+        assertEquals(listOf(regularProject.path), derived.projects.map { it.project?.path })
+
+        // Still counted in global Needs-you counters, Overview attention/nodes, RequestStore, and HomeNeedsYou.
+        assertEquals(1, derived.hiddenBotTaskNodes.size)
+        assertEquals(1, derived.overviewAttentionCount)
+        assertEquals(1, computeOverviewAttentionCount(listOf(host to state)))
+        val overviewNodes = buildOverviewNodes(listOf(host to state))
+        assertEquals(listOf(botTask.id), overviewNodes.map { it.parentId })
+        assertEquals(2, derived.needsCount)
+
+        // A non-waiting (DONE) Bot workflow task stays out of buildOverviewNodes as well.
+        val doneBotTask = botTask.copy(
+            id = "task-bot-done",
+            status = TaskStatus.DONE,
+            needsYou = false,
+            needKinds = emptyList(),
+            steps = listOf(step("design", state = StepState.DONE, sessionId = reviewStepSession.id)),
+        )
+        val doneState = state.copy(sessions = listOf(botMain), tasks = listOf(doneBotTask))
+        assertEquals(0, computeOverviewAttentionCount(listOf(host to doneState)))
+        assertTrue(buildOverviewNodes(listOf(host to doneState)).isEmpty())
+
+        val store = RequestStore(scope)
+        val states = mapOf(host.id to state)
+        val items = store.collectItems(listOf(host), states, emptyMap(), RequestStore.Snapshot())
+        assertEquals(2, items.size)
+        assertTrue(items.any { it.kind is NeedItem.Kind.Task && (it.kind as NeedItem.Kind.Task).task.id == botTask.id })
+        assertTrue(items.any { it.kind is NeedItem.Kind.Session && it.sessionId == waitingStepSession.id })
+        assertEquals(listOf(botTask.id), store.collectTaskTargets(listOf(host), states).map { it.second })
+
+        val homeItems = aggregateHome(host, state)
+        assertEquals(2, homeItems.size)
+        assertTrue(homeItems.any { it.kind is HomeNeedsYouItem.Kind.Task })
+        assertTrue(homeItems.any { it.kind is HomeNeedsYouItem.Kind.Session })
     }
 }

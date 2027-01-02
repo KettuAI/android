@@ -156,6 +156,7 @@ import sh.kettu.android.ui.home.formatShortAgo
 import sh.kettu.android.ui.home.handleArchiveSessionRequest
 import sh.kettu.android.ui.home.isWaitingUser
 import sh.kettu.android.ui.home.isWorking
+import sh.kettu.android.ui.home.normalizeProjectPathKey
 import sh.kettu.android.ui.home.sessionSortLabel
 import sh.kettu.android.ui.home.toSegmentStates
 import sh.kettu.android.ui.main.LocalTabletDetailHasBack
@@ -175,6 +176,8 @@ import sh.kettu.kit.client.cancelTask
 import sh.kettu.kit.client.gitStatus
 import sh.kettu.kit.client.setWorktreeSettings
 import sh.kettu.kit.client.worktreeSettings
+import sh.kettu.kit.model.ArchivedProjectFilter
+import sh.kettu.kit.model.ArchivedSessionsModel
 import sh.kettu.kit.model.BotView
 import sh.kettu.kit.model.GitStatus
 import sh.kettu.kit.model.KettuThemeBackgroundRegion
@@ -207,6 +210,97 @@ private data class ProjectBotWorkItem(
     val home: HostModel,
     val summary: SessionSummary,
 )
+
+/**
+ * Normalized equality for project route targets (`null` for No project, or POSIX/Windows path
+ * comparison ignoring trailing slashes and Windows slash/case variations).
+ */
+internal fun sameProjectPathTarget(a: String?, b: String?): Boolean {
+    if (a == b) return true
+    if (a == null || b == null) return false
+    val ka = normalizeProjectPathKey(a)
+    val kb = normalizeProjectPathKey(b)
+    return ka.isNotEmpty() && ka == kb
+}
+
+/**
+ * Resolved project-page target separating host-registered projects (`projects.list`) from
+ * synthetic Home fallback rows (live sessions/tasks in an unregistered folder) and truly gone
+ * projects.
+ */
+internal data class ResolvedProjectPageTarget(
+    val registeredProject: Project?,
+    val displayProject: Project?,
+    val currentItem: HomeProject,
+    val isGone: Boolean,
+) {
+    val isRegisteredProject: Boolean get() = registeredProject != null
+    val canSortOnHost: Boolean get() = !isGone && currentItem.canPinOrSortOnHost
+    /** Canonical project path when known (registered project takes precedence over fallback). */
+    val canonicalPath: String? get() = registeredProject?.path ?: displayProject?.path
+    /**
+     * True when starting a new session from this page is valid (`No project` or an active
+     * non-archived registered project).
+     */
+    val canStartSession: Boolean get() = !isGone && currentItem.canStartSession
+    /** Exact registered path to pass into [NewSessionTarget], or `null` for `No project`. */
+    val newSessionProjectPath: String? get() = if (canStartSession) registeredProject?.path else null
+    /** True when `projects.archive` can run (registered and not already archived on the host). */
+    val canArchiveProject: Boolean get() = registeredProject != null && registeredProject.archivedAt == null
+}
+
+internal fun resolveProjectPageTarget(
+    host: HostModel,
+    hostState: HostUiState,
+    hostProjects: List<HomeProject>,
+    activePath: String?,
+): ResolvedProjectPageTarget {
+    val targetKey = activePath?.let(::normalizeProjectPathKey)?.takeIf { it.isNotEmpty() }
+    val registeredProject = if (targetKey == null) {
+        null
+    } else {
+        val matches = hostState.projects.filter {
+            it.path == activePath || normalizeProjectPathKey(it.path) == targetKey
+        }
+        matches.firstOrNull { it.archivedAt == null } ?: matches.firstOrNull()
+    }
+    val matchedHomeProject = if (activePath == null) {
+        hostProjects.firstOrNull { it.project == null }
+    } else {
+        hostProjects.firstOrNull { row ->
+            val p = row.project?.path ?: return@firstOrNull false
+            p == activePath || (targetKey != null && normalizeProjectPathKey(p) == targetKey)
+        }
+    }
+    val displayProject = registeredProject ?: matchedHomeProject?.project
+    val isRegistered = registeredProject != null
+    val currentItem = matchedHomeProject ?: HomeProject(
+        host = host,
+        hostState = hostState,
+        project = displayProject,
+        nodes = emptyList(),
+        isRegisteredProject = isRegistered,
+        isArchivedOnHost = registeredProject?.archivedAt != null,
+    )
+    return ResolvedProjectPageTarget(
+        registeredProject = registeredProject,
+        displayProject = displayProject,
+        currentItem = currentItem,
+        isGone = activePath != null && displayProject == null,
+    )
+}
+
+/**
+ * Whether the project header title switcher should be clickable: whenever the current project is
+ * registered (the menu also offers Edit project) or at least one different switcher target exists
+ * (including when the current project disappeared and only one other Home row remains).
+ */
+internal fun hasProjectSwitcherMenu(
+    switcherChoices: List<HomeProject>,
+    activePath: String?,
+    registeredProject: Project?,
+): Boolean = registeredProject != null ||
+    switcherChoices.any { !sameProjectPathTarget(it.project?.path, activePath) }
 
 /**
  * Full Project / No project screen (1:1 parity with iOS `ProjectPage.swift` & `NoProjectPage.swift`):
@@ -257,7 +351,7 @@ fun ProjectPageScreen(
     val projectListState = rememberLazyListState()
     var importingOpen by remember { mutableStateOf(false) }
     var editingProjectOpen by remember { mutableStateOf(false) }
-    var archivingProjectOpen by remember { mutableStateOf(false) }
+    var archivingProject by remember { mutableStateOf<Project?>(null) }
     var removingOpen by remember { mutableStateOf(false) }
     var archiveSessionAsk by remember { mutableStateOf<ArchiveSessionAsk?>(null) }
     var activeBotsOpen by remember { mutableStateOf(false) }
@@ -268,40 +362,48 @@ fun ProjectPageScreen(
     var pendingStopTask by remember { mutableStateOf<TaskSummary?>(null) }
 
     val online = hostState.effectiveLinkVisual() == HostLinkVisual.Online
-    val project = remember(activePath, hostState.projects) {
-        activePath?.let { p -> hostState.projects.firstOrNull { it.path == p } }
+    val hostProjects = remember(host, hostState) { HomeProject.rowsForHost(host, hostState) }
+    val resolvedTarget = remember(host, hostState, hostProjects, activePath) {
+        resolveProjectPageTarget(
+            host = host,
+            hostState = hostState,
+            hostProjects = hostProjects,
+            activePath = activePath,
+        )
     }
-    val isRepo = gitStatus?.repo != null || project?.isRepository == true
+    val project = resolvedTarget.registeredProject
+    val displayProject = resolvedTarget.displayProject
+    val canonicalPath = resolvedTarget.canonicalPath
+    val currentItem = resolvedTarget.currentItem
+    val isGone = resolvedTarget.isGone
+    val isRepo = gitStatus?.repo != null || displayProject?.isRepository == true
 
-    // Fetch Git status whenever switching projects while online.
-    LaunchedEffect(online, activePath) {
+    // Fetch Git status whenever switching registered projects while online.
+    LaunchedEffect(online, activePath, project?.path) {
         gitStatus = null
-        val path = activePath ?: return@LaunchedEffect
+        val path = project?.path ?: return@LaunchedEffect
         if (!online) return@LaunchedEffect
         gitStatus = runCatching { host.client.gitStatus(path) }.getOrNull()
     }
 
-    val hostProjects = remember(host, hostState) { HomeProject.rowsForHost(host, hostState) }
-    val currentItem = remember(hostProjects, activePath, project) {
-        hostProjects.firstOrNull { it.project?.path == activePath }
-            ?: HomeProject(host = host, hostState = hostState, project = project, nodes = emptyList())
-    }
-    val switcherChoices = remember(hostProjects, currentItem, activePath) {
-        if (hostProjects.any { it.project?.path == activePath }) hostProjects
+    val switcherChoices = remember(hostProjects, currentItem, activePath, isGone) {
+        val alreadyListed = hostProjects.any { row -> sameProjectPathTarget(row.project?.path, activePath) }
+        if (alreadyListed || isGone) hostProjects
         else listOf(currentItem) + hostProjects
     }
-    val hasTitleMenu = switcherChoices.size > 1 || project != null
+    val hasTitleMenu = hasProjectSwitcherMenu(switcherChoices, activePath, project)
 
     // 仅当本项目内确实存在活跃 Bot 工作会话时才跨主机匹配所属 Bot，避免常态订阅全主机状态
-    val activeBotSessions = remember(activePath, hostState.sessions) {
-        val path = activePath ?: return@remember emptyList()
+    val activeBotSessions = remember(activePath, canonicalPath, hostState.sessions, hostState.projectOwnerIndex) {
+        val path = canonicalPath ?: activePath ?: return@remember emptyList()
+        val targetKey = hostState.projectOwnerIndex.resolveTargetKey(path)
         hostState.sessions
             .filter { s ->
                 s.isBotWork &&
                     s.archivedAt == null &&
                     (s.isWorking || s.isWaitingUser) &&
                     !s.scratch &&
-                    s.projectPath == path
+                    hostState.projectOwnerIndex.resolveSessionKey(s.projectPath, s.projectOwner) == targetKey
             }
             .sortedByDescending { it.updatedAt }
     }
@@ -324,8 +426,8 @@ fun ProjectPageScreen(
     }
 
     // Worktrees created by Kettu for live sessions in this project
-    val worktreesByPath = remember(activePath, hostState.sessions) {
-        val path = activePath ?: return@remember emptyMap()
+    val worktreesByPath = remember(activePath, canonicalPath, hostState.sessions) {
+        val path = canonicalPath ?: activePath ?: return@remember emptyMap()
         ProjectRemoval.sessions(host, path)
             .filterNot { hostState.isSessionArchived(it.id) }
             .mapNotNull { it.worktree }
@@ -337,10 +439,10 @@ fun ProjectPageScreen(
     val filteredNodes = remember(allNodes, trimmedQuery) {
         if (trimmedQuery.isEmpty()) allNodes else allNodes.filter { it.matches(trimmedQuery) }
     }
-    val groups = remember(filteredNodes, project, hostState.noProject) {
-        val sort = (if (project == null) hostState.noProject?.sessionSort else project.sessionSort)
+    val groups = remember(filteredNodes, displayProject, activePath, hostState.noProject) {
+        val sort = (if (activePath == null) hostState.noProject?.sessionSort else displayProject?.sessionSort)
             ?: SessionSort.ACTIVITY
-        val order = if (project == null) hostState.noProject?.sessionOrder else project.sessionOrder
+        val order = if (activePath == null) hostState.noProject?.sessionOrder else displayProject?.sessionOrder
         val pinnedSort = hostState.noProject?.pinnedSessionSort ?: SessionSort.PIN
         val pinnedOrder = hostState.noProject?.pinnedSessionOrder
         ProjectSessionOrder.groups(
@@ -352,9 +454,16 @@ fun ProjectPageScreen(
         )
     }
 
-    val archivedCount = remember(hostState.archivedSessions, activePath) {
-        hostState.archivedSessions.count { s ->
-            if (activePath != null) !s.scratch && s.projectPath == activePath else s.scratch
+    val archivedCount = remember(hostState.archivedSessions, hostState.projectOwnerIndex, activePath, displayProject, currentItem) {
+        val currentPath = activePath
+        when {
+            currentPath == null -> hostState.archivedSessions.count { it.scratch }
+            displayProject != null -> currentItem.archivedCount
+            else -> ArchivedSessionsModel.countForProject(
+                sessions = hostState.archivedSessions,
+                project = ArchivedProjectFilter.Project(currentPath),
+                ownerIndex = hostState.projectOwnerIndex,
+            )
         }
     }
 
@@ -392,6 +501,7 @@ fun ProjectPageScreen(
     val defaultAgentBadge = remember(
         host.id,
         activePath,
+        canonicalPath,
         hostState.agents,
         hostState.agentOptions,
         hostState.defaultAgentId,
@@ -402,15 +512,17 @@ fun ProjectPageScreen(
     ) {
         resolveNewSessionEntryBadge(
             hostState = hostState,
-            projectPath = activePath,
+            projectPath = canonicalPath ?: activePath,
         )
     }
 
     fun switchInPlace(nextPath: String?) {
-        if (nextPath == activePath) return
+        if (sameProjectPathTarget(nextPath, activePath)) return
         activePath = nextPath
         query = ""
         openedSwipeKey = null
+        switcherMenuOpen = false
+        moreMenuOpen = false
     }
 
     val projectPinSpec = remember(
@@ -551,13 +663,16 @@ fun ProjectPageScreen(
                     hostId = host.id,
                     hostState = hostState,
                     project = project,
+                    displayProject = displayProject,
                     pinSpec = projectPinSpec,
+                    canSortOnHost = resolvedTarget.canSortOnHost,
+                    canArchiveProject = resolvedTarget.canArchiveProject,
                     currentSessionSort = currentItem.currentSessionSort,
                     isRepo = isRepo,
                     sessionCount = allNodes.size,
                     hasTitleMenu = hasTitleMenu,
                     switcherChoices = switcherChoices,
-                    activePath = activePath,
+                    activePath = canonicalPath ?: activePath,
                     switcherMenuOpen = switcherMenuOpen,
                     onSwitcherMenuChange = { switcherMenuOpen = it },
                     onSwitchProject = ::switchInPlace,
@@ -589,9 +704,11 @@ fun ProjectPageScreen(
                         }
                     },
                     onChangeSessionSort = { sort ->
-                        scope.launch {
-                            ProjectRpcActions.setProjectSessionSort(host, activePath, sort)
-                                .onFailure { host.reportActionError(it.message) }
+                        if (resolvedTarget.canSortOnHost) {
+                            scope.launch {
+                                ProjectRpcActions.setProjectSessionSort(host, project?.path, sort)
+                                    .onFailure { host.reportActionError(it.message) }
+                            }
                         }
                     },
                     botsAtWork = botsAtWork,
@@ -604,7 +721,7 @@ fun ProjectPageScreen(
                     onBack = onBack,
                     onOpenPanel = { kind ->
                         val sid = currentItem.panelSession?.id
-                        val path = activePath
+                        val path = project?.path ?: canonicalPath
                         if (sid != null) {
                             onNavigate(AppRoute.SessionPanel(SessionRef(host.id, sid), kind))
                         } else if (path != null && (kind == SessionPanelKind.Files || kind == SessionPanelKind.Changes)) {
@@ -619,12 +736,14 @@ fun ProjectPageScreen(
                         }
                     },
                     onOpenWorktreeSettings = {
-                        activePath?.let { onNavigate(AppRoute.ProjectWorktreeSettings(host.id, it)) }
+                        project?.path?.let { onNavigate(AppRoute.ProjectWorktreeSettings(host.id, it)) }
                     },
                     onOpenWorktrees = {
-                        activePath?.let { onNavigate(AppRoute.ProjectWorktrees(host.id, it)) }
+                        project?.path?.let { onNavigate(AppRoute.ProjectWorktrees(host.id, it)) }
                     },
-                    onArchiveProject = { archivingProjectOpen = true },
+                    onArchiveProject = {
+                        if (resolvedTarget.canArchiveProject) archivingProject = project
+                    },
                     onRemoveProject = { removingOpen = true },
                 )
 
@@ -638,7 +757,7 @@ fun ProjectPageScreen(
                             .fillMaxSize()
                             .kettuHazeSource(hazeState),
                     ) {
-                        if (activePath != null && project == null) {
+                        if (isGone) {
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
@@ -655,6 +774,21 @@ fun ProjectPageScreen(
                                         style = KettuType.rowTitle,
                                         color = colors.ink2,
                                     )
+                                    if (archivedCount > 0) {
+                                        Spacer(modifier = Modifier.height(10.dp))
+                                        ProjectArchivedFootRow(
+                                            count = archivedCount,
+                                            onClick = {
+                                                onNavigate(
+                                                    AppRoute.ArchivedSessions(
+                                                        hostId = host.id,
+                                                        projectPath = canonicalPath ?: activePath,
+                                                        noProject = false,
+                                                    ),
+                                                )
+                                            },
+                                        )
+                                    }
                                 }
                             }
                         } else {
@@ -694,10 +828,10 @@ fun ProjectPageScreen(
                                         )
                                         if (trimmedQuery.isEmpty()) {
                                             Text(
-                                                text = if (project == null) {
+                                                text = if (displayProject == null) {
                                                     KettuStrings.tf("No sessions outside a project on %@.", hostState.name)
                                                 } else {
-                                                    KettuStrings.tf("Sessions started in %@ show here.", project.name)
+                                                    KettuStrings.tf("Sessions started in %@ show here.", displayProject.name)
                                                 },
                                                 style = KettuType.facts,
                                                 color = colors.ink3,
@@ -711,7 +845,7 @@ fun ProjectPageScreen(
                                                     onNavigate(
                                                         AppRoute.ArchivedSessions(
                                                             hostId = host.id,
-                                                            projectPath = activePath,
+                                                            projectPath = canonicalPath ?: activePath,
                                                             noProject = activePath == null,
                                                         ),
                                                     )
@@ -831,7 +965,7 @@ fun ProjectPageScreen(
                                                     onNavigate(
                                                         AppRoute.ArchivedSessions(
                                                             hostId = host.id,
-                                                            projectPath = activePath,
+                                                            projectPath = canonicalPath ?: activePath,
                                                             noProject = activePath == null,
                                                         ),
                                                     )
@@ -845,7 +979,7 @@ fun ProjectPageScreen(
                     }
 
                     // Floating Liquid Glass bottom capsule: "New session in <Project>" + default model pill
-                    if (activePath == null || project != null) {
+                    if (resolvedTarget.canStartSession) {
                         ProjectNewSessionBar(
                             title = if (project != null) {
                                 KettuStrings.tf("New session in %@", project.name)
@@ -859,7 +993,7 @@ fun ProjectPageScreen(
                                     AppRoute.NewSession(
                                         NewSessionTarget(
                                             hostId = host.id,
-                                            projectPath = activePath,
+                                            projectPath = resolvedTarget.newSessionProjectPath,
                                             noProject = activePath == null,
                                         ),
                                     ),
@@ -895,18 +1029,20 @@ fun ProjectPageScreen(
             host = host,
             project = project,
             onDismiss = { editingProjectOpen = false },
-            isParentPageStillShowing = { screenActive.get() && activePath == editedPath },
+            isParentPageStillShowing = { screenActive.get() && sameProjectPathTarget(activePath, editedPath) },
             onRemoved = onBack,
         )
     }
 
-    // Archive project confirmation dialog with Undo toast
-    if (archivingProjectOpen && project != null) {
+    // Archive project confirmation dialog with Undo toast.
+    // Capture the target Project snapshot so an in-flight archive request is not torn down
+    // when refreshAll() publishes archivedAt before the dialog's success handler finishes.
+    archivingProject?.let { targetProject ->
         ArchiveProjectConfirmDialog(
             app = app,
             host = host,
-            project = project,
-            onDismiss = { archivingProjectOpen = false },
+            project = targetProject,
+            onDismiss = { archivingProject = null },
             onArchived = onBack,
         )
     }
@@ -934,7 +1070,7 @@ fun ProjectPageScreen(
             host = host,
             project = project,
             onDismiss = { removingOpen = false },
-            isOriginStillShowing = { screenActive.get() && activePath == removedPath },
+            isOriginStillShowing = { screenActive.get() && sameProjectPathTarget(activePath, removedPath) },
             onRemoved = onBack,
         )
     }
@@ -943,7 +1079,7 @@ fun ProjectPageScreen(
     if (activeBotsOpen) {
         ProjectBotsAtWorkSheet(
             host = host,
-            projectName = project?.name ?: KettuStrings.t("Project"),
+            projectName = displayProject?.name ?: KettuStrings.t("Project"),
             items = botsAtWork,
             onDismiss = { activeBotsOpen = false },
             onOpenSession = { sid ->
@@ -1129,7 +1265,10 @@ private fun ProjectTopBar(
     hostId: String,
     hostState: HostUiState,
     project: Project?,
+    displayProject: Project?,
     pinSpec: PinMenuSpec?,
+    canSortOnHost: Boolean,
+    canArchiveProject: Boolean,
     currentSessionSort: SessionSort,
     isRepo: Boolean,
     sessionCount: Int,
@@ -1164,6 +1303,13 @@ private fun ProjectTopBar(
     var moreMenuEverOpened by remember { mutableStateOf(false) }
     var sortMenuOpen by remember { mutableStateOf(false) }
     var pinPlacesOpen by remember { mutableStateOf(false) }
+    val hasMoreMenu = pinSpec != null || canSortOnHost || project != null
+    LaunchedEffect(activePath, hasTitleMenu, hasMoreMenu, canSortOnHost, pinSpec != null) {
+        if (!hasTitleMenu && switcherMenuOpen) onSwitcherMenuChange(false)
+        if (!hasMoreMenu && moreMenuOpen) onMoreMenuChange(false)
+        if (!canSortOnHost && sortMenuOpen) sortMenuOpen = false
+        if (pinSpec == null && pinPlacesOpen) pinPlacesOpen = false
+    }
     if (switcherMenuOpen) switcherEverOpened = true
     if (moreMenuOpen) moreMenuEverOpened = true
     val duplicateNames = remember(switcherChoices) {
@@ -1233,17 +1379,23 @@ private fun ProjectTopBar(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        if (project != null) {
+                        if (activePath == null) {
+                            DashedFolderMark(size = 16.dp, color = colors.iconInk)
+                        } else if (displayProject != null) {
                             ProjectIconMark(
-                                icon = project.icon,
+                                icon = displayProject.icon,
                                 size = 16.dp,
                                 isRepository = isRepo,
                             )
                         } else {
-                            DashedFolderMark(size = 16.dp, color = colors.iconInk)
+                            KettuIconView(icon = KettuIcon.Folder, size = 16.dp, tint = colors.iconInk)
                         }
                         Text(
-                            text = project?.name ?: KettuStrings.t("No project"),
+                            text = when {
+                                displayProject != null -> displayProject.name
+                                activePath != null -> hostState.projectName(activePath)
+                                else -> KettuStrings.t("No project")
+                            },
                             style = KettuType.navTitle.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold),
                             color = colors.ink,
                             maxLines = 1,
@@ -1284,7 +1436,7 @@ private fun ProjectTopBar(
                     ) {
                     switcherChoices.forEach { choice ->
                         val choicePath = choice.project?.path
-                        val isCurrent = choicePath == activePath
+                        val isCurrent = sameProjectPathTarget(choicePath, activePath)
                         val sessLabel = KettuStrings.tf("%d sessions", choice.nodes.size)
                         val subtitle = if (choice.project != null && choice.project.name in duplicateNames) {
                             "${shortenPath(choice.project.path)} · $sessLabel"
@@ -1417,185 +1569,193 @@ private fun ProjectTopBar(
                     }
                 }
 
-                Box {
-                    KettuGlassIconButton(
-                        icon = KettuIcon.More,
-                        contentDescription = KettuStrings.t("More"),
-                        onClick = { onMoreMenuChange(true) },
-                        tint = colors.ink2,
-                        hazeState = null,
-                    )
+                if (hasMoreMenu) {
+                    Box {
+                        KettuGlassIconButton(
+                            icon = KettuIcon.More,
+                            contentDescription = KettuStrings.t("More"),
+                            onClick = { onMoreMenuChange(true) },
+                            tint = colors.ink2,
+                            hazeState = null,
+                        )
 
-                    if (moreMenuEverOpened || moreMenuOpen) {
-                        DropdownMenu(
-                            expanded = moreMenuOpen,
-                            onDismissRequest = { onMoreMenuChange(false) },
-                        ) {
-                            if (pinSpec != null) {
-                                PinMenuDropdownEntry(
-                                    spec = pinSpec,
-                                    enabled = online,
-                                    onDismissParent = { onMoreMenuChange(false) },
-                                    onOpenPlaces = { pinPlacesOpen = true },
-                                    onPickPlace = onPickProjectPinPlace,
-                                    onUnpin = onUnpinProject,
-                                )
-                            }
-                            DropdownMenuItem(
-                                text = {
-                                    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                                        Text(KettuStrings.t("Sort by"), style = KettuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.ink)
-                                        Text(sessionSortLabel(currentSessionSort), style = KettuType.facts, color = colors.ink3)
-                                    }
-                                },
-                                leadingIcon = { KettuIconView(icon = KettuIcon.Sort, size = 16.dp, tint = colors.ink) },
-                                trailingIcon = { KettuIconView(icon = KettuIcon.ChevronRight, size = 14.dp, tint = colors.faint) },
-                                enabled = online,
-                                onClick = {
-                                    onMoreMenuChange(false)
-                                    sortMenuOpen = true
-                                },
-                            )
-                            if (project != null) {
-                                HorizontalDivider(thickness = 0.5.dp, color = colors.line)
-                                DropdownMenuItem(
-                                    text = { Text(KettuStrings.t("Files"), style = KettuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.ink) },
-                                    leadingIcon = { KettuIconView(icon = KettuIcon.Folder, size = 16.dp, tint = colors.ink) },
-                                    enabled = online,
-                                    onClick = {
-                                        onMoreMenuChange(false)
-                                        onOpenPanel(SessionPanelKind.Files)
-                                    },
-                                )
-                                DropdownMenuItem(
-                                    text = { Text(KettuStrings.t("Changes"), style = KettuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.ink) },
-                                    leadingIcon = { KettuIconView(icon = KettuIcon.Branch, size = 16.dp, tint = colors.ink) },
-                                    enabled = online,
-                                    onClick = {
-                                        onMoreMenuChange(false)
-                                        onOpenPanel(SessionPanelKind.Changes)
-                                    },
-                                )
-                                if (hasPanelSession) {
+                        if (moreMenuEverOpened || moreMenuOpen) {
+                            DropdownMenu(
+                                expanded = moreMenuOpen,
+                                onDismissRequest = { onMoreMenuChange(false) },
+                            ) {
+                                if (pinSpec != null) {
+                                    PinMenuDropdownEntry(
+                                        spec = pinSpec,
+                                        enabled = online,
+                                        onDismissParent = { onMoreMenuChange(false) },
+                                        onOpenPlaces = { pinPlacesOpen = true },
+                                        onPickPlace = onPickProjectPinPlace,
+                                        onUnpin = onUnpinProject,
+                                    )
+                                }
+                                if (canSortOnHost) {
                                     DropdownMenuItem(
-                                        text = { Text(KettuStrings.t("Artifacts"), style = KettuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.ink) },
-                                        leadingIcon = { KettuIconView(icon = KettuIcon.Artifacts, size = 16.dp, tint = colors.ink) },
+                                        text = {
+                                            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                                Text(KettuStrings.t("Sort by"), style = KettuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.ink)
+                                                Text(sessionSortLabel(currentSessionSort), style = KettuType.facts, color = colors.ink3)
+                                            }
+                                        },
+                                        leadingIcon = { KettuIconView(icon = KettuIcon.Sort, size = 16.dp, tint = colors.ink) },
+                                        trailingIcon = { KettuIconView(icon = KettuIcon.ChevronRight, size = 14.dp, tint = colors.faint) },
                                         enabled = online,
                                         onClick = {
                                             onMoreMenuChange(false)
-                                            onOpenPanel(SessionPanelKind.Artifacts)
+                                            sortMenuOpen = true
                                         },
                                     )
                                 }
-                                HorizontalDivider(thickness = 0.5.dp, color = colors.line)
-                                DropdownMenuItem(
-                                    text = { Text(KettuStrings.t("Import sessions…"), style = KettuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.ink) },
-                                    leadingIcon = { KettuIconView(icon = KettuIcon.Download, size = 16.dp, tint = colors.ink) },
-                                    enabled = online && !project.missing,
-                                    onClick = {
-                                        onMoreMenuChange(false)
-                                        onImportSessions()
-                                    },
-                                )
-                                if (hostState.terminalAllowed && hasPanelSession) {
+                                if (project != null) {
+                                    HorizontalDivider(thickness = 0.5.dp, color = colors.line)
                                     DropdownMenuItem(
-                                        text = { Text(KettuStrings.t("Open in terminal"), style = KettuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.ink) },
-                                        leadingIcon = { KettuIconView(icon = KettuIcon.Terminal, size = 16.dp, tint = colors.ink) },
-                                        enabled = online && !project.missing,
+                                        text = { Text(KettuStrings.t("Files"), style = KettuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.ink) },
+                                        leadingIcon = { KettuIconView(icon = KettuIcon.Folder, size = 16.dp, tint = colors.ink) },
+                                        enabled = online,
                                         onClick = {
                                             onMoreMenuChange(false)
-                                            onOpenTerminal()
+                                            onOpenPanel(SessionPanelKind.Files)
                                         },
                                     )
-                                }
-                                if (isRepo) {
                                     DropdownMenuItem(
-                                        text = { Text(KettuStrings.t("Worktree settings…"), style = KettuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.ink) },
-                                        leadingIcon = { KettuIconView(icon = KettuIcon.GitFork, size = 16.dp, tint = colors.ink) },
-                                        enabled = online && !project.missing,
-                                        onClick = {
-                                            onMoreMenuChange(false)
-                                            onOpenWorktreeSettings()
-                                        },
-                                    )
-                                }
-                                if (worktreesCount > 0) {
-                                    DropdownMenuItem(
-                                        text = { Text(KettuStrings.t("Worktrees"), style = KettuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.ink) },
+                                        text = { Text(KettuStrings.t("Changes"), style = KettuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.ink) },
                                         leadingIcon = { KettuIconView(icon = KettuIcon.Branch, size = 16.dp, tint = colors.ink) },
+                                        enabled = online,
                                         onClick = {
                                             onMoreMenuChange(false)
-                                            onOpenWorktrees()
+                                            onOpenPanel(SessionPanelKind.Changes)
+                                        },
+                                    )
+                                    if (hasPanelSession) {
+                                        DropdownMenuItem(
+                                            text = { Text(KettuStrings.t("Artifacts"), style = KettuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.ink) },
+                                            leadingIcon = { KettuIconView(icon = KettuIcon.Artifacts, size = 16.dp, tint = colors.ink) },
+                                            enabled = online,
+                                            onClick = {
+                                                onMoreMenuChange(false)
+                                                onOpenPanel(SessionPanelKind.Artifacts)
+                                            },
+                                        )
+                                    }
+                                    HorizontalDivider(thickness = 0.5.dp, color = colors.line)
+                                    DropdownMenuItem(
+                                        text = { Text(KettuStrings.t("Import sessions…"), style = KettuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.ink) },
+                                        leadingIcon = { KettuIconView(icon = KettuIcon.Download, size = 16.dp, tint = colors.ink) },
+                                        enabled = online && !project.missing,
+                                        onClick = {
+                                            onMoreMenuChange(false)
+                                            onImportSessions()
+                                        },
+                                    )
+                                    if (hostState.terminalAllowed && hasPanelSession) {
+                                        DropdownMenuItem(
+                                            text = { Text(KettuStrings.t("Open in terminal"), style = KettuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.ink) },
+                                            leadingIcon = { KettuIconView(icon = KettuIcon.Terminal, size = 16.dp, tint = colors.ink) },
+                                            enabled = online && !project.missing,
+                                            onClick = {
+                                                onMoreMenuChange(false)
+                                                onOpenTerminal()
+                                            },
+                                        )
+                                    }
+                                    if (isRepo) {
+                                        DropdownMenuItem(
+                                            text = { Text(KettuStrings.t("Worktree settings…"), style = KettuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.ink) },
+                                            leadingIcon = { KettuIconView(icon = KettuIcon.GitFork, size = 16.dp, tint = colors.ink) },
+                                            enabled = online && !project.missing,
+                                            onClick = {
+                                                onMoreMenuChange(false)
+                                                onOpenWorktreeSettings()
+                                            },
+                                        )
+                                    }
+                                    if (worktreesCount > 0) {
+                                        DropdownMenuItem(
+                                            text = { Text(KettuStrings.t("Worktrees"), style = KettuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.ink) },
+                                            leadingIcon = { KettuIconView(icon = KettuIcon.Branch, size = 16.dp, tint = colors.ink) },
+                                            onClick = {
+                                                onMoreMenuChange(false)
+                                                onOpenWorktrees()
+                                            },
+                                        )
+                                    }
+                                    DropdownMenuItem(
+                                        text = { Text(KettuStrings.t("Edit project…"), style = KettuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.ink) },
+                                        leadingIcon = { KettuIconView(icon = KettuIcon.Edit, size = 16.dp, tint = colors.ink) },
+                                        enabled = online,
+                                        onClick = {
+                                            onMoreMenuChange(false)
+                                            onEditProject()
+                                        },
+                                    )
+                                    HorizontalDivider(thickness = 0.5.dp, color = colors.line)
+                                    if (canArchiveProject) {
+                                        DropdownMenuItem(
+                                            text = { Text(KettuStrings.t("Archive project…"), style = KettuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.ink) },
+                                            leadingIcon = { KettuIconView(icon = KettuIcon.Archive, size = 16.dp, tint = colors.ink) },
+                                            enabled = online,
+                                            onClick = {
+                                                onMoreMenuChange(false)
+                                                onArchiveProject()
+                                            },
+                                        )
+                                    }
+                                    DropdownMenuItem(
+                                        text = { Text(KettuStrings.t("Remove project…"), style = KettuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.danger) },
+                                        leadingIcon = { KettuIconView(icon = KettuIcon.Trash, size = 16.dp, tint = colors.danger) },
+                                        enabled = online,
+                                        onClick = {
+                                            onMoreMenuChange(false)
+                                            onRemoveProject()
                                         },
                                     )
                                 }
-                                DropdownMenuItem(
-                                    text = { Text(KettuStrings.t("Edit project…"), style = KettuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.ink) },
-                                    leadingIcon = { KettuIconView(icon = KettuIcon.Edit, size = 16.dp, tint = colors.ink) },
-                                    enabled = online,
-                                    onClick = {
-                                        onMoreMenuChange(false)
-                                        onEditProject()
-                                    },
-                                )
-                                HorizontalDivider(thickness = 0.5.dp, color = colors.line)
-                                DropdownMenuItem(
-                                    text = { Text(KettuStrings.t("Archive project…"), style = KettuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.ink) },
-                                    leadingIcon = { KettuIconView(icon = KettuIcon.Archive, size = 16.dp, tint = colors.ink) },
-                                    enabled = online,
-                                    onClick = {
-                                        onMoreMenuChange(false)
-                                        onArchiveProject()
-                                    },
-                                )
-                                DropdownMenuItem(
-                                    text = { Text(KettuStrings.t("Remove project…"), style = KettuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.danger) },
-                                    leadingIcon = { KettuIconView(icon = KettuIcon.Trash, size = 16.dp, tint = colors.danger) },
-                                    enabled = online,
-                                    onClick = {
-                                        onMoreMenuChange(false)
-                                        onRemoveProject()
-                                    },
-                                )
+                            }
+                        }
+
+                        if (pinPlacesOpen && pinSpec is PinMenuSpec.Places) {
+                            PinPlacesDropdownMenu(
+                                expanded = pinPlacesOpen,
+                                spec = pinSpec,
+                                hostName = hostState.name,
+                                onDismiss = { pinPlacesOpen = false },
+                                onPickPlace = onPickProjectPinPlace,
+                                onUnpin = onUnpinProject,
+                            )
+                        }
+
+                        if (canSortOnHost && sortMenuOpen) {
+                            DropdownMenu(
+                                expanded = sortMenuOpen,
+                                onDismissRequest = { sortMenuOpen = false },
+                            ) {
+                                listOf(
+                                    SessionSort.ACTIVITY to KettuStrings.t("Recent activity"),
+                                    SessionSort.CREATED to KettuStrings.t("Created"),
+                                    SessionSort.NAME to KettuStrings.t("Name"),
+                                    SessionSort.CUSTOM to KettuStrings.t("Custom"),
+                                ).forEach { (option, label) ->
+                                    DropdownMenuItem(
+                                        text = { Text(label, style = KettuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.ink) },
+                                        trailingIcon = if (currentSessionSort == option) {
+                                            { KettuIconView(icon = KettuIcon.Check, size = 16.dp, tint = colors.control) }
+                                        } else null,
+                                        onClick = {
+                                            sortMenuOpen = false
+                                            onChangeSessionSort(option)
+                                        },
+                                    )
+                                }
                             }
                         }
                     }
-
-                    if (pinPlacesOpen && pinSpec is PinMenuSpec.Places) {
-                        PinPlacesDropdownMenu(
-                            expanded = pinPlacesOpen,
-                            spec = pinSpec,
-                            hostName = hostState.name,
-                            onDismiss = { pinPlacesOpen = false },
-                            onPickPlace = onPickProjectPinPlace,
-                            onUnpin = onUnpinProject,
-                        )
-                    }
-
-                    if (sortMenuOpen) {
-                        DropdownMenu(
-                            expanded = sortMenuOpen,
-                            onDismissRequest = { sortMenuOpen = false },
-                        ) {
-                            listOf(
-                                SessionSort.ACTIVITY to KettuStrings.t("Recent activity"),
-                                SessionSort.CREATED to KettuStrings.t("Created"),
-                                SessionSort.NAME to KettuStrings.t("Name"),
-                                SessionSort.CUSTOM to KettuStrings.t("Custom"),
-                            ).forEach { (option, label) ->
-                                DropdownMenuItem(
-                                    text = { Text(label, style = KettuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.ink) },
-                                    trailingIcon = if (currentSessionSort == option) {
-                                        { KettuIconView(icon = KettuIcon.Check, size = 16.dp, tint = colors.control) }
-                                    } else null,
-                                    onClick = {
-                                        sortMenuOpen = false
-                                        onChangeSessionSort(option)
-                                    },
-                                )
-                            }
-                        }
-                    }
+                } else if (botsAtWork.isEmpty()) {
+                    Spacer(modifier = Modifier.size(48.dp))
                 }
             }
         }

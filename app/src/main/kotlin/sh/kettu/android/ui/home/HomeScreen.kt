@@ -631,15 +631,17 @@ fun HomeScreen(
     }
     val onNewSessionForProject: (HomeProject) -> Unit = remember(onNavigate) {
         { item: HomeProject ->
-            onNavigate(
-                AppRoute.NewSession(
-                    NewSessionTarget(
-                        hostId = item.host.id,
-                        projectPath = item.project?.path,
-                        noProject = item.project == null,
+            if (item.canStartSession) {
+                onNavigate(
+                    AppRoute.NewSession(
+                        NewSessionTarget(
+                            hostId = item.host.id,
+                            projectPath = item.project?.path,
+                            noProject = item.project == null,
+                        ),
                     ),
-                ),
-            )
+                )
+            }
         }
     }
     val onMarkProjectRead: (HomeProject) -> Unit = remember {
@@ -647,32 +649,38 @@ fun HomeScreen(
             item.host.markProjectAllRead(
                 projectPath = item.project?.path,
                 scratchOnly = item.project == null,
+                sessionIds = item.unreadSessions.map { it.id },
+                taskIds = item.unreadTasks.map { it.id },
             )
         }
     }
     val onOpenProjectPanel: (HomeProject, SessionPanelKind) -> Unit = remember(onNavigate) {
         { item: HomeProject, kind: SessionPanelKind ->
-            val sid = item.panelSession?.id
-            if (sid != null) {
-                onNavigate(AppRoute.SessionPanel(SessionRef(item.host.id, sid), kind))
-            } else if (item.project != null && (kind == SessionPanelKind.Files || kind == SessionPanelKind.Changes)) {
-                onNavigate(AppRoute.ProjectPanel(item.host.id, item.project.path, kind))
-            } else if (item.project != null) {
-                onNavigate(AppRoute.Project(item.host.id, item.project.path))
+            if (item.canManageRegisteredProject) {
+                val sid = item.panelSession?.id
+                if (sid != null) {
+                    onNavigate(AppRoute.SessionPanel(SessionRef(item.host.id, sid), kind))
+                } else if (item.project != null && (kind == SessionPanelKind.Files || kind == SessionPanelKind.Changes)) {
+                    onNavigate(AppRoute.ProjectPanel(item.host.id, item.project.path, kind))
+                } else if (item.project != null) {
+                    onNavigate(AppRoute.Project(item.host.id, item.project.path))
+                }
             }
         }
     }
     val onPinProject: (HomeProject, PinPlace?) -> Unit = { item, place ->
-        PinActionRunner.pinProject(
-            app = app,
-            host = item.host,
-            projectPath = item.project?.path,
-            place = place,
-            showComputerPlace = showComputerPlace,
-            scope = scope,
-            listState = listState,
-            targetItemKey = homeProjectItemKey(item, isTreeStyle),
-        )
+        if (item.canPinOrSortOnHost) {
+            PinActionRunner.pinProject(
+                app = app,
+                host = item.host,
+                projectPath = item.project?.path,
+                place = place,
+                showComputerPlace = showComputerPlace,
+                scope = scope,
+                listState = listState,
+                targetItemKey = homeProjectItemKey(item, isTreeStyle),
+            )
+        }
     }
     val onPinSession: (HostModel, SessionSummary, PinPlace?) -> Unit = { host, s, place ->
         PinActionRunner.pinSession(
@@ -789,22 +797,30 @@ fun HomeScreen(
     }
     val onChangeProjectSessionSort: (HomeProject, SessionSort) -> Unit = remember(scope) {
         { item: HomeProject, sort: SessionSort ->
-            scope.launch {
-                ProjectRpcActions.setProjectSessionSort(item.host, item.project?.path, sort)
-                    .onFailure { item.host.reportActionError(it.message) }
+            if (item.canPinOrSortOnHost) {
+                scope.launch {
+                    ProjectRpcActions.setProjectSessionSort(item.host, item.project?.path, sort)
+                        .onFailure { item.host.reportActionError(it.message) }
+                }
             }
         }
     }
     val onEditProjectItem: (HomeProject) -> Unit = { item ->
-        item.project?.let { editingProject = item.host to it }
+        if (item.canManageRegisteredProject) {
+            item.project?.let { editingProject = item.host to it }
+        }
     }
     val onWorktreeSettingsItem: (HomeProject) -> Unit = remember(onNavigate) {
         { item: HomeProject ->
-            item.project?.let { onNavigate(AppRoute.ProjectWorktreeSettings(item.host.id, it.path)) }
+            if (item.canManageRegisteredProject) {
+                item.project?.let { onNavigate(AppRoute.ProjectWorktreeSettings(item.host.id, it.path)) }
+            }
         }
     }
     val onImportSessionsItem: (HomeProject) -> Unit = { item ->
-        item.project?.let { importingProject = item.host to it }
+        if (item.canManageRegisteredProject) {
+            item.project?.let { importingProject = item.host to it }
+        }
     }
     val onShowArchivedItem: (HomeProject) -> Unit = remember(onNavigate) {
         { item: HomeProject ->
@@ -821,10 +837,14 @@ fun HomeScreen(
         onOpenProjectPanel(item, SessionPanelKind.Terminal)
     }
     val onArchiveProjectItem: (HomeProject) -> Unit = { item ->
-        item.project?.let { archivingProject = item.host to it }
+        if (item.canArchiveRegisteredProject) {
+            item.project?.let { archivingProject = item.host to it }
+        }
     }
     val onRemoveProjectItem: (HomeProject) -> Unit = { item ->
-        item.project?.let { removingProject = item.host to it }
+        if (item.canManageRegisteredProject) {
+            item.project?.let { removingProject = item.host to it }
+        }
     }
 
     fun commitProjectReorder(
@@ -841,10 +861,13 @@ fun HomeScreen(
             return
         }
         val targetHost = host ?: return
-        val prefix = "${targetHost.id}/"
+        val activeProjects = targetHost.state.value.projects
         if (isPinnedBucket) {
-            val nextPaths = finalIds.map { it.removePrefix(prefix) }
-                .filter { it.isNotEmpty() && it != "__none__" }
+            val nextPaths = filterPinnedHostProjectOrder(
+                hostId = targetHost.id,
+                finalIds = finalIds,
+                projects = activeProjects,
+            )
             if (nextPaths.isNotEmpty()) {
                 scope.launch {
                     ProjectRpcActions.setPinnedProjectOrder(targetHost, nextPaths)
@@ -852,14 +875,15 @@ fun HomeScreen(
                 }
             }
         } else {
-            val movedPath = initialIds.getOrNull(fromIdx)
-                ?.removePrefix(prefix)
-                ?.takeIf { it.isNotEmpty() && it != "__none__" }
-                ?: return
-            val beforePath = finalIds.getOrNull(toIdx + 1)
-                ?.removePrefix(prefix)
-                ?.takeIf { it.isNotEmpty() && it != "__none__" }
-            targetHost.moveProject(movedPath, before = beforePath)
+            val move = resolveHostProjectMove(
+                hostId = targetHost.id,
+                fromIndex = fromIdx,
+                toIndex = toIdx,
+                initialIds = initialIds,
+                finalIds = finalIds,
+                projects = activeProjects,
+            ) ?: return
+            targetHost.moveProject(move.movedPath, before = move.beforePath)
         }
     }
 
@@ -3122,15 +3146,24 @@ private fun LazyListScope.homeDrilldownProjectItems(
         pinnedKeys = emptyList()
         unpinnedKeys = emptyList()
         combined = LazyListKeyUtils.deduplicateByKey(items) { it.id }
+    } else if (!allowDragReorder) {
+        val buckets = partitionHomeProjectDragBuckets(items, allowOfflineDrag)
+        pinnedKeys = emptyList()
+        unpinnedKeys = emptyList()
+        combined = LazyListKeyUtils.deduplicateByKey(
+            buckets.noProjects + buckets.pinnedAll + buckets.unpinnedAll,
+        ) { it.id }
     } else {
-        val noProjects = items.filter { it.project == null }
-        val pinnedBase = items.filter { it.project != null && it.isPinned }
-        val unpinnedBase = items.filter { it.project != null && !it.isPinned }
-        val orderedPinned = reorderState.orderedForGroup(pinnedGroupKey, pinnedBase) { it.id }
-        val orderedUnpinned = reorderState.orderedForGroup(unpinnedGroupKey, unpinnedBase) { it.id }
+        val buckets = partitionHomeProjectDragBuckets(items, allowOfflineDrag)
+        val orderedPinned = reorderState.orderedForGroup(pinnedGroupKey, buckets.pinnedReorderable) { it.id }
+        val orderedUnpinned = reorderState.orderedForGroup(unpinnedGroupKey, buckets.unpinnedReorderable) { it.id }
         pinnedKeys = orderedPinned.map { it.id }
         unpinnedKeys = orderedUnpinned.map { it.id }
-        combined = LazyListKeyUtils.deduplicateByKey(noProjects + orderedPinned + orderedUnpinned) { it.id }
+        combined = LazyListKeyUtils.deduplicateByKey(
+            buckets.noProjects +
+                mergeReorderedHomeProjectBucket(buckets.pinnedAll, orderedPinned, allowOfflineDrag) +
+                mergeReorderedHomeProjectBucket(buckets.unpinnedAll, orderedUnpinned, allowOfflineDrag),
+        ) { it.id }
     }
 
     items(
@@ -3146,14 +3179,14 @@ private fun LazyListScope.homeDrilldownProjectItems(
             !preserveInputOrder &&
             item.project != null &&
             bucketKeys.size > 1 &&
-            (allowOfflineDrag || (online && item.project.canMove))
+            (allowOfflineDrag || (online && item.canReorderOnHost && item.project.canMove))
         val isDragging = reorderState.draggingItemKey == item.id
 
         HomeProjectRowItem(
             item = item,
             itemKey = item.id,
             groupKey = bucketKey,
-            groupItemKeys = bucketKeys,
+            groupItemKeys = if (canDragRow) bucketKeys else emptyList(),
             dragEnabled = canDragRow,
             reorderState = reorderState,
             onCommitReorder = { fromIdx, toIdx, initialIds, finalIds ->

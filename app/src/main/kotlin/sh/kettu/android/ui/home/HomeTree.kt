@@ -6,6 +6,7 @@ import sh.kettu.android.app.HostUiState
 import sh.kettu.android.app.KettuStrings
 import sh.kettu.android.ui.common.LazyListKeyUtils
 import sh.kettu.kit.model.BotStatus
+import sh.kettu.kit.model.BotView
 import sh.kettu.kit.model.LastTurn
 import sh.kettu.kit.model.Project
 import sh.kettu.kit.model.ProjectIcon
@@ -360,13 +361,18 @@ internal class HostHomeDerivedCache(
     val host: HostModel,
     val state: HostUiState,
     val tree: List<HomeNode>,
+    /**
+     * Bot-workspace workflow tasks excluded from the normal Home project tree, retained so global
+     * Needs-you counters and [RequestStore] still surface waiting Bot workflows.
+     */
+    val hiddenBotTaskNodes: List<HomeNode> = emptyList(),
 ) {
     val projects: List<HomeProject> by lazy(LazyThreadSafetyMode.PUBLICATION) {
         HomeProject.computeRowsForHost(host = host, state = state, tree = tree)
     }
 
     val overviewAttentionCount: Int by lazy(LazyThreadSafetyMode.PUBLICATION) {
-        tree.count { it.needsYou }
+        tree.count { it.needsYou } + hiddenBotTaskNodes.count { it.needsYou }
     }
 
     val runningCount: Int by lazy(LazyThreadSafetyMode.PUBLICATION) {
@@ -398,6 +404,9 @@ internal class HostHomeDerivedCache(
         for (node in tree) {
             total += node.requestsCount
         }
+        for (node in hiddenBotTaskNodes) {
+            total += node.requestsCount
+        }
         total
     }
 }
@@ -408,10 +417,12 @@ internal fun hostHomeDerivedCache(host: HostModel, state: HostUiState): HostHome
     if (existing != null && existing.state === state) {
         return existing
     }
+    val (tree, hiddenBotTasks) = computeHostHomeTrees(host, state)
     val fresh = HostHomeDerivedCache(
         host = host,
         state = state,
-        tree = computeHostHomeTree(host, state),
+        tree = tree,
+        hiddenBotTaskNodes = hiddenBotTasks,
     )
     host.homeDerivedCache = fresh
     return fresh
@@ -421,7 +432,16 @@ internal fun hostHomeDerivedCache(host: HostModel, state: HostUiState): HostHome
 internal fun buildHostHomeTree(host: HostModel, state: HostUiState): List<HomeNode> =
     hostHomeDerivedCache(host, state).tree
 
-private fun computeHostHomeTree(host: HostModel, state: HostUiState): List<HomeNode> {
+/**
+ * Builds all top-level nodes that can carry user-attention requests on one host: the normal
+ * Home/Project tree plus Bot-workspace workflow tasks excluded from project rows.
+ */
+internal fun buildHostAttentionTree(host: HostModel, state: HostUiState): List<HomeNode> {
+    val cached = hostHomeDerivedCache(host, state)
+    return if (cached.hiddenBotTaskNodes.isEmpty()) cached.tree else cached.tree + cached.hiddenBotTaskNodes
+}
+
+private fun computeHostHomeTrees(host: HostModel, state: HostUiState): Pair<List<HomeNode>, List<HomeNode>> {
     val liveSessions = LazyListKeyUtils.deduplicateByKey(
         state.sessions.filter {
             it.prepared == null && !state.isSessionArchived(it.id) && !it.isHiddenFromNormalProjectList
@@ -469,6 +489,16 @@ private fun computeHostHomeTree(host: HostModel, state: HostUiState): List<HomeN
     for (s in state.sessions) allSessionsById[s.id] = s
 
     val registeredProjectPaths = registeredProjectPathKeys(state.projects)
+    val botIds = state.bots.mapTo(HashSet(state.bots.size)) { it.id }
+    val (hiddenBotTasks, visibleLiveTasks) = liveTasks.partition { task ->
+        isBotWorkflowTask(
+            task = task,
+            allSessionsById = allSessionsById,
+            registeredProjectPaths = registeredProjectPaths,
+            bots = state.bots,
+            botIds = botIds,
+        )
+    }
     val scratchSessionPaths = HashSet<String>()
     for (s in allSessionsById.values) {
         if (!s.scratch) continue
@@ -477,7 +507,7 @@ private fun computeHostHomeTree(host: HostModel, state: HostUiState): List<HomeN
     }
 
     val startedFrom = mutableMapOf<String, String>()
-    for (task in liveTasks.sortedByDescending { it.createdAt }) {
+    for (task in visibleLiveTasks.sortedByDescending { it.createdAt }) {
         val originId = task.from?.sessionId ?: continue
         if (originId in startedFrom) continue
         val originSession = byId[originId] ?: continue
@@ -506,11 +536,9 @@ private fun computeHostHomeTree(host: HostModel, state: HostUiState): List<HomeN
         )
     }
 
-    for (task in liveTasks) {
+    fun buildTaskNode(task: TaskSummary, originSummary: SessionSummary?): HomeNode {
         val seen = mutableSetOf<String>()
         val childRows = mutableListOf<HomeChild>()
-        val originId = taskOrigins[task.id]
-        val originSummary = originId?.let { byId[it] }
         if (originSummary != null) {
             seen.add(originSummary.id)
             childRows.add(
@@ -555,18 +583,27 @@ private fun computeHostHomeTree(host: HostModel, state: HostUiState): List<HomeN
             registeredProjectPaths = registeredProjectPaths,
             scratchSessionPaths = scratchSessionPaths,
         )
-        nodes.add(
-            HomeNode(
-                host = host,
-                hostState = state,
-                task = task,
-                children = childRows,
-                taskScratch = scratchTask,
-            ),
+        return HomeNode(
+            host = host,
+            hostState = state,
+            task = task,
+            children = childRows,
+            taskScratch = scratchTask,
         )
     }
 
-    return nodes.sortedByDescending { it.updatedAt }
+    for (task in visibleLiveTasks) {
+        val originSummary = taskOrigins[task.id]?.let { byId[it] }
+        nodes.add(buildTaskNode(task, originSummary))
+    }
+
+    val hiddenBotTaskNodes = if (hiddenBotTasks.isEmpty()) {
+        emptyList()
+    } else {
+        hiddenBotTasks.map { buildTaskNode(it, originSummary = null) }.sortedByDescending { it.updatedAt }
+    }
+
+    return nodes.sortedByDescending { it.updatedAt } to hiddenBotTaskNodes
 }
 
 /**
@@ -604,6 +641,14 @@ private fun isGeneratedScratchFolderName(segment: String): Boolean {
     return true
 }
 
+private fun isKettuDataFolderName(segment: String): Boolean {
+    val lower = segment.lowercase(Locale.ROOT)
+    return lower == "kettu" ||
+        lower == ".kettu" ||
+        lower.startsWith("kettu-") ||
+        lower.startsWith("kettu ")
+}
+
 /**
  * Whether [path] matches Kettu's scratch workspace layout (`scratch-YYYY-MM-DD-xxxxxx` or a child
  * folder inside `<Kettu userData>/scratch/...`). Used only as a fallback when no originating or
@@ -617,12 +662,83 @@ internal fun isScratchDirectoryPath(path: String): Boolean {
     if (segments.any(::isGeneratedScratchFolderName)) return true
     for (i in segments.indices) {
         if (!segments[i].equals("scratch", ignoreCase = true) || i == 0 || i + 1 >= segments.size) continue
-        val parent = segments[i - 1].lowercase(Locale.ROOT)
-        if (parent == "kettu" || parent == ".kettu" || parent.startsWith("kettu-") || parent.startsWith("kettu ")) {
+        if (isKettuDataFolderName(segments[i - 1])) {
             return true
         }
     }
     return false
+}
+
+/**
+ * Whether [path] points to (or inside) a Bot's own workspace directory
+ * (`<Kettu userData>/bots/<botId>/workspace/...`, or `.../bots/<knownBotId>/workspace/...` for a
+ * Bot reported by the host under a custom data directory).
+ */
+internal fun isBotWorkspaceDirectoryPath(
+    path: String,
+    botIds: Set<String> = emptySet(),
+): Boolean {
+    val normalized = normalizeProjectPathKey(path)
+    if (normalized.isEmpty()) return false
+    val segments = normalized.split('/', '\\').filter { it.isNotEmpty() }
+    if (segments.size < 3) return false
+    val normalizedBotIds = if (botIds.isEmpty()) {
+        emptySet()
+    } else {
+        botIds.mapTo(HashSet(botIds.size)) { it.lowercase(Locale.ROOT) }
+    }
+    for (i in segments.indices) {
+        if (!segments[i].equals("bots", ignoreCase = true) || i + 2 >= segments.size) continue
+        val botId = segments[i + 1]
+        val workspace = segments[i + 2]
+        if (botId.isBlank() || !workspace.equals("workspace", ignoreCase = true)) continue
+        val underKettuData = i > 0 && isKettuDataFolderName(segments[i - 1])
+        val matchesKnownBot = botId.lowercase(Locale.ROOT) in normalizedBotIds
+        if (underKettuData || matchesKnownBot) return true
+    }
+    return false
+}
+
+/**
+ * Classifies whether a workflow [task] belongs to a Bot's private workspace rather than the
+ * normal Home project list, preventing an unregistered `workspace` project row from appearing.
+ *
+ * Tasks whose [TaskSummary.projectPath] belongs to an explicitly registered project on the host
+ * remain visible under that project (matching Desktop sidebar behavior).
+ */
+internal fun isBotWorkflowTask(
+    task: TaskSummary,
+    allSessionsById: Map<String, SessionSummary>,
+    registeredProjectPaths: Set<String>,
+    bots: List<BotView>,
+    botIds: Set<String> = bots.mapTo(HashSet(bots.size)) { it.id },
+): Boolean {
+    val normalizedPath = normalizeProjectPathKey(task.projectPath)
+    if (normalizedPath.isNotEmpty() && normalizedPath in registeredProjectPaths) return false
+
+    val fromSid = task.from?.sessionId?.takeIf { it.isNotBlank() }
+    val originSession = fromSid?.let { allSessionsById[it] }
+    if (fromSid != null) {
+        if (originSession != null && (originSession.isBotMain || originSession.isBotWork)) {
+            return true
+        }
+        if (bots.any { bot -> bot.mainSessionId == fromSid || bot.chatForSessionId(fromSid) != null }) {
+            return true
+        }
+    }
+
+    for (sid in allTaskStepSessionIds(task)) {
+        val stepSession = allSessionsById[sid]
+        if (stepSession != null && (stepSession.isBotMain || stepSession.isBotWork)) {
+            return true
+        }
+    }
+
+    if (originSession != null && originSession.origin == SessionOrigin.USER) {
+        return false
+    }
+
+    return isBotWorkspaceDirectoryPath(task.projectPath, botIds)
 }
 
 /**

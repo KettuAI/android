@@ -29,11 +29,16 @@ import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.put
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import sh.kettu.android.app.HostModel
 import sh.kettu.android.app.HostUiState
 import sh.kettu.android.ui.common.HostLinkVisual
+import sh.kettu.android.ui.projects.hasProjectSwitcherMenu
+import sh.kettu.android.ui.projects.resolveProjectPageTarget
+import sh.kettu.android.ui.projects.sameProjectPathTarget
 import sh.kettu.kit.core.HostChannel
 import sh.kettu.kit.core.HostEvent
 import sh.kettu.kit.core.KettuJson
@@ -43,6 +48,8 @@ import sh.kettu.kit.core.obj
 import sh.kettu.kit.core.str
 import sh.kettu.kit.model.AgentOptions
 import sh.kettu.kit.model.AgentStatus
+import sh.kettu.kit.model.ArchivedProjectFilter
+import sh.kettu.kit.model.ArchivedSessionsModel
 import sh.kettu.kit.model.BotList
 import sh.kettu.kit.model.HomeProjectLayout
 import sh.kettu.kit.model.HomeProjectSort
@@ -749,6 +756,757 @@ class HomeProjectsCompletenessTest {
         } finally {
             h1.stop()
             h2.stop()
+        }
+    }
+
+    @Test
+    fun `unregistered fallback project rows disable host project actions and open safely in ProjectPage`() {
+        val h = host("Ubuntu", 13)
+        try {
+            val activeProject = Project(path = "/work/quantdesk", name = "quantdesk", lastOpenedAt = 3_000.0)
+            val archivedProject = Project(
+                path = "/work/legacy",
+                name = "Legacy",
+                archivedAt = 1_500.0,
+                lastOpenedAt = 1_500.0,
+            )
+            val scratchSession = SessionSummary(
+                id = "s-scratch",
+                agentId = "codex",
+                projectPath = "/home/demo/.local/share/kettu/scratch/scratch-2026-12-30-a1b2c3",
+                scratch = true,
+                title = "Scratch",
+                status = SessionStatus.READY,
+                origin = SessionOrigin.USER,
+                createdAt = 1_000.0,
+                updatedAt = 1_800.0,
+            )
+            val state = hostState(
+                h,
+                projects = listOf(activeProject, archivedProject),
+                sessions = listOf(
+                    scratchSession,
+                    session("s-active", "/work/quantdesk", updatedAt = 3_000.0),
+                    session("s-archived", "/work/legacy", updatedAt = 2_500.0),
+                    session("s-unreg", "/work/cli-tools", updatedAt = 2_000.0),
+                ),
+            )
+
+            val rows = HomeProject.rowsForHost(h, state)
+            val noProjectRow = rows.first { it.project == null }
+            val activeRow = rows.first { it.project?.path == "/work/quantdesk" }
+            val archivedFallbackRow = rows.first { it.project?.path == "/work/legacy" }
+            val unregisteredFallbackRow = rows.first { it.project?.path == "/work/cli-tools" }
+
+            assertFalse(noProjectRow.isRegisteredProject)
+            assertFalse(noProjectRow.isArchivedOnHost)
+            assertFalse(noProjectRow.canManageRegisteredProject)
+            assertFalse(noProjectRow.canArchiveRegisteredProject)
+            assertTrue(noProjectRow.canStartSession)
+            assertFalse(noProjectRow.canReorderOnHost)
+            assertTrue(noProjectRow.canPinOrSortOnHost)
+
+            assertTrue(activeRow.isRegisteredProject)
+            assertFalse(activeRow.isArchivedOnHost)
+            assertTrue(activeRow.canManageRegisteredProject)
+            assertTrue(activeRow.canArchiveRegisteredProject)
+            assertTrue(activeRow.canStartSession)
+            assertTrue(activeRow.canReorderOnHost)
+            assertTrue(activeRow.canPinOrSortOnHost)
+
+            assertTrue(archivedFallbackRow.isRegisteredProject)
+            assertTrue(archivedFallbackRow.isArchivedOnHost)
+            assertTrue(archivedFallbackRow.canManageRegisteredProject)
+            assertFalse(archivedFallbackRow.canArchiveRegisteredProject)
+            assertFalse(archivedFallbackRow.canStartSession)
+            assertFalse(archivedFallbackRow.canReorderOnHost)
+            assertTrue(archivedFallbackRow.canPinOrSortOnHost)
+
+            assertFalse(unregisteredFallbackRow.isRegisteredProject)
+            assertFalse(unregisteredFallbackRow.isArchivedOnHost)
+            assertFalse(unregisteredFallbackRow.canManageRegisteredProject)
+            assertFalse(unregisteredFallbackRow.canArchiveRegisteredProject)
+            assertFalse(unregisteredFallbackRow.canStartSession)
+            assertFalse(unregisteredFallbackRow.canReorderOnHost)
+            assertFalse(unregisteredFallbackRow.canPinOrSortOnHost)
+
+            // Opening the unregistered fallback row keeps its folder name and live sessions
+            // instead of misreporting "This project is gone".
+            val fallbackTarget = resolveProjectPageTarget(h, state, rows, "/work/cli-tools")
+            assertNull(fallbackTarget.registeredProject)
+            assertEquals("cli-tools", fallbackTarget.displayProject?.name)
+            assertEquals("/work/cli-tools", fallbackTarget.canonicalPath)
+            assertFalse(fallbackTarget.canStartSession)
+            assertNull(fallbackTarget.newSessionProjectPath)
+            assertEquals(listOf("s-unreg"), fallbackTarget.currentItem.nodes.map { it.parentId })
+            assertFalse(fallbackTarget.isGone)
+            assertFalse(fallbackTarget.isRegisteredProject)
+            assertFalse(fallbackTarget.canArchiveProject)
+            assertFalse(fallbackTarget.canSortOnHost)
+
+            // Opening an archived registered project keeps management/remove available but hides Archive and New session.
+            val archivedTarget = resolveProjectPageTarget(h, state, rows, "/work/legacy/")
+            assertNotNull(archivedTarget.registeredProject)
+            assertEquals("/work/legacy", archivedTarget.canonicalPath)
+            assertFalse(archivedTarget.canArchiveProject)
+            assertFalse(archivedTarget.canStartSession)
+            assertNull(archivedTarget.newSessionProjectPath)
+            assertFalse(archivedTarget.isGone)
+
+            // Opening a registered project with a trailing slash resolves to the exact stored path
+            // so NewSessionScreen's exact-equality check selects it instead of a more recent project.
+            val otherRecent = Project(path = "/work/other", name = "other", lastOpenedAt = 9_000.0)
+            val composerState = hostState(
+                h,
+                projects = listOf(activeProject, otherRecent),
+                sessions = listOf(session("s-active", "/work/quantdesk", updatedAt = 3_000.0)),
+            )
+            val composerRows = HomeProject.rowsForHost(h, composerState)
+            val registeredTarget = resolveProjectPageTarget(h, composerState, composerRows, "/work/quantdesk/")
+            assertNotNull(registeredTarget.registeredProject)
+            assertEquals("/work/quantdesk", registeredTarget.registeredProject?.path)
+            assertEquals("/work/quantdesk", registeredTarget.canonicalPath)
+            assertEquals("/work/quantdesk", registeredTarget.newSessionProjectPath)
+            assertTrue(registeredTarget.canArchiveProject)
+            assertFalse(registeredTarget.isGone)
+            assertTrue(registeredTarget.isRegisteredProject)
+            assertTrue(registeredTarget.canSortOnHost)
+            val availableComposerPaths = composerState.projects
+                .filterNot { it.missing || it.archivedAt != null }
+                .map { it.path }
+            assertTrue(registeredTarget.newSessionProjectPath in availableComposerPaths)
+            assertFalse("/work/quantdesk/" in availableComposerPaths)
+
+            // Opening a path that is neither registered nor backed by live nodes reports gone,
+            // while keeping the header switcher enabled when even one other Home project exists.
+            val singleOtherState = hostState(h, projects = listOf(activeProject))
+            val singleOtherRows = HomeProject.rowsForHost(h, singleOtherState)
+            val goneTarget = resolveProjectPageTarget(h, singleOtherState, singleOtherRows, "/work/deleted-proj")
+            assertNull(goneTarget.registeredProject)
+            assertNull(goneTarget.displayProject)
+            assertNull(goneTarget.canonicalPath)
+            assertNull(goneTarget.newSessionProjectPath)
+            assertTrue(goneTarget.isGone)
+            assertFalse(goneTarget.canSortOnHost)
+            assertTrue(
+                hasProjectSwitcherMenu(
+                    switcherChoices = singleOtherRows,
+                    activePath = "/work/deleted-proj",
+                    registeredProject = goneTarget.registeredProject,
+                ),
+            )
+            assertFalse(
+                hasProjectSwitcherMenu(
+                    switcherChoices = emptyList(),
+                    activePath = "/work/deleted-proj",
+                    registeredProject = goneTarget.registeredProject,
+                ),
+            )
+
+            // Opening No project remains valid and sortable.
+            val noProjectTarget = resolveProjectPageTarget(h, state, rows, null)
+            assertNull(noProjectTarget.registeredProject)
+            assertNull(noProjectTarget.displayProject)
+            assertNull(noProjectTarget.newSessionProjectPath)
+            assertFalse(noProjectTarget.isGone)
+            assertTrue(noProjectTarget.canSortOnHost)
+
+            // Normalized path equality handles trailing slashes and Windows slash/case variants.
+            assertTrue(sameProjectPathTarget("/work/quantdesk/", "/work/quantdesk"))
+            assertTrue(sameProjectPathTarget("""C:\Users\Dev\App\""", "c:/users/dev/app"))
+            assertFalse(sameProjectPathTarget("/work/quantdesk", null))
+            assertTrue(sameProjectPathTarget(null, null))
+        } finally {
+            h.stop()
+        }
+    }
+
+    @Test
+    fun `host project reorder helpers exclude archived and unregistered fallback rows`() {
+        val projects = listOf(
+            Project(path = "/work/a", name = "a"),
+            Project(path = "/work/b", name = "b"),
+            Project(path = "/work/archived", name = "archived", archivedAt = 1_000.0),
+        )
+        val hostId = "h1"
+
+        // Moving an archived or unregistered fallback row is rejected.
+        assertNull(
+            resolveHostProjectMove(
+                hostId = hostId,
+                fromIndex = 2,
+                toIndex = 0,
+                initialIds = listOf("h1//work/a", "h1//work/b", "h1//work/archived"),
+                finalIds = listOf("h1//work/archived", "h1//work/a", "h1//work/b"),
+                projects = projects,
+            ),
+        )
+        assertNull(
+            resolveHostProjectMove(
+                hostId = hostId,
+                fromIndex = 2,
+                toIndex = 0,
+                initialIds = listOf("h1//work/a", "h1//work/b", "h1//work/unregistered"),
+                finalIds = listOf("h1//work/unregistered", "h1//work/a", "h1//work/b"),
+                projects = projects,
+            ),
+        )
+
+        // Dropping an active project before an archived/unregistered neighbor skips those neighbors.
+        assertEquals(
+            HostProjectMove(movedPath = "/work/a", beforePath = "/work/b"),
+            resolveHostProjectMove(
+                hostId = hostId,
+                fromIndex = 0,
+                toIndex = 0,
+                initialIds = listOf("h1//work/a", "h1//work/archived", "h1//work/unregistered", "h1//work/b"),
+                finalIds = listOf("h1//work/a", "h1//work/archived", "h1//work/unregistered", "h1//work/b"),
+                projects = projects,
+            ),
+        )
+        assertEquals(
+            HostProjectMove(movedPath = "/work/a", beforePath = null),
+            resolveHostProjectMove(
+                hostId = hostId,
+                fromIndex = 0,
+                toIndex = 1,
+                initialIds = listOf("h1//work/a", "h1//work/b", "h1//work/archived"),
+                finalIds = listOf("h1//work/b", "h1//work/a", "h1//work/archived"),
+                projects = projects,
+            ),
+        )
+
+        // Pinned bucket order retains only active registered projects and ignores foreign host prefixes.
+        assertEquals(
+            listOf("/work/b", "/work/a"),
+            filterPinnedHostProjectOrder(
+                hostId = hostId,
+                finalIds = listOf("other//work/a", "h1/__none__", "h1//work/b", "h1//work/archived", "h1//work/unregistered", "h1//work/a/"),
+                projects = projects,
+            ),
+        )
+
+        // Out-of-range indices and foreign host IDs are rejected safely without throwing.
+        assertNull(
+            resolveHostProjectMove(
+                hostId = hostId,
+                fromIndex = -1,
+                toIndex = 0,
+                initialIds = listOf("h1//work/a"),
+                finalIds = listOf("h1//work/a"),
+                projects = projects,
+            ),
+        )
+        assertNull(
+            resolveHostProjectMove(
+                hostId = hostId,
+                fromIndex = 0,
+                toIndex = 5,
+                initialIds = listOf("h1//work/a"),
+                finalIds = listOf("h1//work/a"),
+                projects = projects,
+            ),
+        )
+        assertNull(
+            resolveHostProjectMove(
+                hostId = hostId,
+                fromIndex = 0,
+                toIndex = 0,
+                initialIds = listOf("other//work/a"),
+                finalIds = listOf("other//work/a"),
+                projects = projects,
+            ),
+        )
+    }
+
+    @Test
+    fun `ArchivedSessionsModel filter matches every archived session counted by HomeProject archivedCount`() {
+        val h = host("WinBox", 14)
+        try {
+            val multiFolder = Project(
+                path = """C:\Users\Dev\MainApp""",
+                name = "MainApp",
+                folders = listOf("""C:\Users\Dev\MainApp""", """C:\Users\Dev\SharedLib"""),
+                repositories = listOf(
+                    ProjectRepository(
+                        path = """C:\Users\Dev\MainApp\packages\nested""",
+                        name = "nested",
+                        source = "discovered",
+                        git = true,
+                    ),
+                ),
+            )
+            val archivedPrimaryVariant = session("a-primary", """c:/users/dev/mainapp/""", archivedAt = 1_000.0)
+            val archivedSecondary = KettuJson.decodeFromJsonElement<SessionSummary>(
+                buildJsonObject {
+                    put("id", "a-secondary")
+                    put("agentId", "codex")
+                    put("projectPath", """C:\Users\Dev\SharedLib""")
+                    put("projectOwner", """C:\Users\Dev\MainApp""")
+                    put("status", "ready")
+                    put("archivedAt", 1_100.0)
+                    put("createdAt", 900.0)
+                    put("updatedAt", 1_100.0)
+                },
+            )
+            val archivedRepo = session("a-repo", """C:\Users\Dev\MainApp\packages\nested""", archivedAt = 1_200.0)
+            val archivedOwnerOnly = KettuJson.decodeFromJsonElement<SessionSummary>(
+                buildJsonObject {
+                    put("id", "a-owner")
+                    put("agentId", "codex")
+                    put("projectPath", """C:\Users\Dev\DetachedFolder""")
+                    put("projectOwner", """c:/users/dev/mainapp/""")
+                    put("status", "ready")
+                    put("archivedAt", 1_300.0)
+                    put("createdAt", 950.0)
+                    put("updatedAt", 1_300.0)
+                },
+            )
+            val archivedOther = session("a-other", """C:\Users\Dev\Other""", archivedAt = 1_400.0)
+            val allArchived = listOf(
+                archivedPrimaryVariant,
+                archivedSecondary,
+                archivedRepo,
+                archivedOwnerOnly,
+                archivedOther,
+            )
+            val state = HostUiState(
+                id = h.id,
+                name = h.knownHost.name,
+                linkVisual = HostLinkVisual.Online,
+                projects = listOf(multiFolder),
+                sessions = allArchived,
+                loaded = true,
+            )
+
+            val homeRow = HomeProject.rowsForHost(h, state).single()
+            assertEquals(4, homeRow.archivedCount)
+
+            val filtered = ArchivedSessionsModel.filter(
+                sessions = allArchived,
+                project = ArchivedProjectFilter.Project(multiFolder.path),
+                agentId = null,
+                query = "",
+                projectName = { state.projectName(it) },
+                agentName = { state.agentName(it) },
+                projects = state.projects,
+            )
+            assertEquals(
+                setOf("a-primary", "a-secondary", "a-repo", "a-owner"),
+                filtered.map { it.id }.toSet(),
+            )
+            assertEquals(homeRow.archivedCount, filtered.size)
+
+            // Gone-project route with trailing-slash variant still finds its archived sessions.
+            val goneFiltered = ArchivedSessionsModel.filter(
+                sessions = listOf(archivedOther),
+                project = ArchivedProjectFilter.Project("""c:/users/dev/other/"""),
+                agentId = null,
+                query = "",
+                projectName = { it },
+                agentName = { it ?: "" },
+                projects = emptyList(),
+            )
+            assertEquals(listOf("a-other"), goneFiltered.map { it.id })
+
+            // Unmatched paths with slash variants and gone projectOwner collapse into one facet
+            // whose count matches ArchivedSessionsModel.filter() 1:1.
+            val goneSlashA = session("g-1", "/work/gone", archivedAt = 1_500.0)
+            val goneSlashB = session("g-2", "/work/gone/", archivedAt = 1_600.0)
+            val goneSubOwner = KettuJson.decodeFromJsonElement<SessionSummary>(
+                buildJsonObject {
+                    put("id", "g-3")
+                    put("agentId", "codex")
+                    put("projectPath", "/work/gone/sub")
+                    put("projectOwner", "/work/gone/")
+                    put("status", "ready")
+                    put("archivedAt", 1_700.0)
+                    put("createdAt", 1_000.0)
+                    put("updatedAt", 1_700.0)
+                },
+            )
+            val goneSessions = listOf(goneSlashB, goneSlashA, goneSubOwner)
+            val goneFacets = ArchivedSessionsModel.projectFacets(
+                sessions = goneSessions,
+                projectName = { it.substringAfterLast('/') },
+                projects = emptyList(),
+            )
+            assertEquals(1, goneFacets.size)
+            assertEquals(ArchivedProjectFilter.Project("/work/gone"), goneFacets.single().filter)
+            assertEquals(3, goneFacets.single().count)
+            val goneFacetFiltered = ArchivedSessionsModel.filter(
+                sessions = goneSessions,
+                project = goneFacets.single().filter,
+                agentId = null,
+                query = "",
+                projectName = { it },
+                agentName = { it ?: "" },
+                projects = emptyList(),
+            )
+            assertEquals(3, goneFacetFiltered.size)
+            assertTrue(
+                ArchivedSessionsModel.matchesProjectFilter(
+                    active = ArchivedProjectFilter.Project("/work/gone/"),
+                    candidate = goneFacets.single().filter,
+                    projects = emptyList(),
+                ),
+            )
+            assertTrue(
+                ArchivedSessionsModel.matchesProjectFilter(
+                    active = ArchivedProjectFilter.Project("""c:/users/dev/sharedlib/"""),
+                    candidate = ArchivedProjectFilter.Project(multiFolder.path),
+                    projects = state.projects,
+                ),
+            )
+
+            // Active repo colliding with an archived project's primary path stays idempotent:
+            // every facet count equals ArchivedSessionsModel.filter() for that facet.
+            val activeParent = Project(
+                path = "/work/app",
+                name = "app",
+                repositories = listOf(
+                    ProjectRepository(
+                        path = "/work/app/sub",
+                        name = "sub",
+                        source = "discovered",
+                        git = true,
+                    ),
+                ),
+            )
+            val archivedSub = Project(
+                path = "/work/app/sub",
+                name = "sub",
+                folders = listOf("/work/app/sub", "/work/shared"),
+                archivedAt = 2_000.0,
+            )
+            val sharedSession = session("s-shared", "/work/shared", archivedAt = 2_100.0)
+            val collisionProjects = listOf(activeParent, archivedSub)
+            val collisionFacets = ArchivedSessionsModel.projectFacets(
+                sessions = listOf(sharedSession),
+                projectName = { it.substringAfterLast('/') },
+                projects = collisionProjects,
+            )
+            assertEquals(1, collisionFacets.size)
+            val collisionFacet = collisionFacets.single()
+            assertEquals(1, collisionFacet.count)
+            val collisionFiltered = ArchivedSessionsModel.filter(
+                sessions = listOf(sharedSession),
+                project = collisionFacet.filter,
+                agentId = null,
+                query = "",
+                projectName = { it },
+                agentName = { it ?: "" },
+                projects = collisionProjects,
+            )
+            assertEquals(listOf("s-shared"), collisionFiltered.map { it.id })
+        } finally {
+            h.stop()
+        }
+    }
+
+    @Test
+    fun `archived multi-repo project indexes discovered repositories for live fallback rows`() {
+        val h = host("RepoBox", 15)
+        try {
+            val archivedMultiRepo = Project(
+                path = "/work/monorepo",
+                name = "Monorepo",
+                archivedAt = 5_000.0,
+                repositories = listOf(
+                    ProjectRepository(
+                        path = "/work/monorepo/packages/subrepo",
+                        name = "subrepo",
+                        source = "discovered",
+                        git = true,
+                    ),
+                ),
+            )
+            // Live sessions/tasks in primary path and inside the discovered repo without projectOwner
+            // coalesce into a single archived fallback row, and Mark-as-read selects all of them.
+            val liveInPrimary = session("s-primary", "/work/monorepo", updatedAt = 5_500.0)
+            val unreadInRepo = KettuJson.decodeFromJsonElement<SessionSummary>(
+                buildJsonObject {
+                    put("id", "s-subrepo")
+                    put("agentId", "codex")
+                    put("projectPath", "/work/monorepo/packages/subrepo")
+                    put("status", "ready")
+                    put("attention", "unread")
+                    put("createdAt", 5_800.0)
+                    put("updatedAt", 6_000.0)
+                },
+            )
+            val unreadTaskInRepo = KettuJson.decodeFromJsonElement<TaskSummary>(
+                buildJsonObject {
+                    put("id", "t-subrepo")
+                    put("workflowId", "wf-1")
+                    put("workflowName", "Workflow")
+                    put("title", "Subrepo task")
+                    put("projectPath", "/work/monorepo/packages/subrepo")
+                    put("status", "done")
+                    put("unread", true)
+                    put("createdAt", 5_900.0)
+                    put("updatedAt", 6_100.0)
+                },
+            )
+            val state = HostUiState(
+                id = h.id,
+                name = h.knownHost.name,
+                linkVisual = HostLinkVisual.Online,
+                projects = listOf(archivedMultiRepo),
+                sessions = listOf(liveInPrimary, unreadInRepo),
+                tasks = listOf(unreadTaskInRepo),
+                loaded = true,
+            )
+
+            val row = HomeProject.rowsForHost(h, state).single()
+            assertEquals("Monorepo", row.project?.name)
+            assertEquals(setOf("s-primary", "s-subrepo"), row.nodes.mapNotNull { it.session?.id }.toSet())
+            assertEquals(listOf("t-subrepo"), row.nodes.mapNotNull { it.task?.id })
+            assertEquals(listOf("s-subrepo"), row.unreadSessions.map { it.id })
+            assertEquals(listOf("t-subrepo"), row.unreadTasks.map { it.id })
+            val (unreadSessions, unreadTasks) = state.unreadIdsForProject(row.project?.path)
+            assertEquals(listOf("s-subrepo"), unreadSessions)
+            assertEquals(listOf("t-subrepo"), unreadTasks)
+            assertTrue(row.isRegisteredProject)
+            assertTrue(row.isArchivedOnHost)
+            assertFalse(row.canStartSession)
+            assertFalse(row.canArchiveRegisteredProject)
+            assertFalse(row.canReorderOnHost)
+        } finally {
+            h.stop()
+        }
+    }
+
+    @Test
+    fun `single-host drag buckets exclude non-reorderable fallback rows while preserving display order`() {
+        val h = host("DragBox", 16)
+        try {
+            val activeOne = Project(path = "/work/mid", name = "mid", movable = true)
+            val activeTwo = Project(path = "/work/zeta", name = "zeta", movable = true)
+            val archived = Project(path = "/work/archived", name = "archived", archivedAt = 1_000.0, movable = true)
+            val stateSingleActive = HostUiState(
+                id = h.id,
+                name = h.knownHost.name,
+                linkVisual = HostLinkVisual.Online,
+                projects = listOf(activeTwo, archived),
+                sessions = listOf(
+                    session("s-arch", "/work/archived", updatedAt = 2_000.0),
+                    session("s-unreg", "/work/alpha", updatedAt = 2_100.0),
+                ),
+                loaded = true,
+            )
+            // Name-sorted input places unregistered "alpha" and "archived" before registered "zeta".
+            val nameSortedSingle = HomeProject.rowsForHost(h, stateSingleActive).sortedBy { it.sortName }
+            val singleHostBuckets = partitionHomeProjectDragBuckets(nameSortedSingle, allowOfflineDrag = false)
+            assertEquals(listOf("/work/zeta"), singleHostBuckets.unpinnedReorderable.map { it.project?.path })
+            assertEquals(
+                listOf("/work/alpha", "/work/archived", "/work/zeta"),
+                singleHostBuckets.unpinnedAll.map { it.project?.path },
+            )
+            assertEquals(
+                listOf("/work/alpha", "/work/archived", "/work/zeta"),
+                mergeReorderedHomeProjectBucket(
+                    allInBucket = singleHostBuckets.unpinnedAll,
+                    reorderedDraggable = singleHostBuckets.unpinnedReorderable,
+                    allowOfflineDrag = false,
+                ).map { it.project?.path },
+            )
+
+            val flatBuckets = partitionHomeProjectDragBuckets(nameSortedSingle, allowOfflineDrag = true)
+            assertEquals(3, flatBuckets.unpinnedReorderable.size)
+
+            // With two active projects plus fixed rows in between, dragging swaps only active slots.
+            val stateTwoActive = stateSingleActive.copy(projects = listOf(activeOne, activeTwo, archived))
+            val nameSortedTwo = HomeProject.rowsForHost(h, stateTwoActive).sortedBy { it.sortName }
+            val twoActiveBuckets = partitionHomeProjectDragBuckets(nameSortedTwo, allowOfflineDrag = false)
+            assertEquals(
+                listOf("/work/mid", "/work/zeta"),
+                twoActiveBuckets.unpinnedReorderable.map { it.project?.path },
+            )
+            assertEquals(
+                listOf("/work/alpha", "/work/archived", "/work/zeta", "/work/mid"),
+                mergeReorderedHomeProjectBucket(
+                    allInBucket = twoActiveBuckets.unpinnedAll,
+                    reorderedDraggable = twoActiveBuckets.unpinnedReorderable.reversed(),
+                    allowOfflineDrag = false,
+                ).map { it.project?.path },
+            )
+        } finally {
+            h.stop()
+        }
+    }
+
+    @Test
+    fun `cachedPermissionCount normalizes scope while respecting nested registered project ownership`() {
+        fun waitingSession(
+            id: String,
+            projectPath: String,
+            projectOwner: String? = null,
+        ): SessionSummary = KettuJson.decodeFromJsonElement(
+            buildJsonObject {
+                put("id", id)
+                put("agentId", "codex")
+                put("projectPath", projectPath)
+                if (projectOwner != null) put("projectOwner", projectOwner)
+                put("status", "ready")
+                put("permissionCount", 1)
+                put("attention", "permission")
+                put("createdAt", 1_000.0)
+                put("updatedAt", 2_000.0)
+            },
+        )
+
+        val posixProject = Project(
+            path = "/work/app",
+            name = "app",
+            folders = listOf("/work/app", "/work/shared"),
+            repositories = listOf(
+                ProjectRepository(
+                    path = "/work/app/packages/nested",
+                    name = "nested",
+                    source = "discovered",
+                    git = true,
+                ),
+                ProjectRepository(
+                    path = "/work/app/packages/registered-child",
+                    name = "registered-child",
+                    source = "discovered",
+                    git = true,
+                ),
+            ),
+        )
+        val nestedRegistered = Project(
+            path = "/work/app/packages/registered-child",
+            name = "registered-child",
+        )
+        val winProject = Project(path = """C:\Work\WinApp""", name = "WinApp")
+        val state = HostUiState(
+            id = "h-perm",
+            name = "PermBox",
+            linkVisual = HostLinkVisual.Online,
+            projects = listOf(posixProject, nestedRegistered, winProject),
+            sessions = listOf(
+                waitingSession("w-slash", "/work/app/"),
+                waitingSession("w-folder", "/work/shared"),
+                waitingSession("w-repo", "/work/app/packages/nested"),
+                waitingSession("w-child-project", "/work/app/packages/registered-child"),
+                waitingSession("w-owner", "/work/detached", projectOwner = "/work/app/"),
+                waitingSession("w-win", """c:/work/winapp/"""),
+                waitingSession("w-other", "/work/other"),
+            ),
+            loaded = true,
+        )
+
+        assertEquals(7, state.cachedPermissionCount())
+        // w-child-project belongs to nestedRegistered, NOT posixProject, so it stays waiting-elsewhere for /work/app.
+        assertEquals(4, state.cachedPermissionCount(inProject = "/work/app"))
+        assertEquals(4, state.cachedPermissionCount(inProject = "/work/app/"))
+        assertEquals(1, state.cachedPermissionCount(inProject = "/work/app/packages/registered-child"))
+        assertEquals(1, state.cachedPermissionCount(inProject = """C:\Work\WinApp"""))
+        assertEquals(1, state.cachedPermissionCount(inProject = "/work/other/"))
+    }
+
+    @Test
+    fun `Home rows, archivedCount, permissionCount, and ProjectPage target agree across active-archived collisions`() {
+        val h = host("ParityBox", 17)
+        try {
+            fun waitingSession(
+                id: String,
+                projectPath: String,
+                projectOwner: String? = null,
+            ): SessionSummary = KettuJson.decodeFromJsonElement(
+                buildJsonObject {
+                    put("id", id)
+                    put("agentId", "codex")
+                    put("projectPath", projectPath)
+                    if (projectOwner != null) put("projectOwner", projectOwner)
+                    put("status", "ready")
+                    put("permissionCount", 1)
+                    put("attention", "permission")
+                    put("createdAt", 1_000.0)
+                    put("updatedAt", 2_000.0)
+                },
+            )
+
+            val activeParent = Project(
+                path = "/work/a",
+                name = "Parent A",
+                repositories = listOf(
+                    ProjectRepository(path = "/work/b", name = "b", source = "discovered", git = true),
+                    ProjectRepository(path = "/work/child", name = "child", source = "discovered", git = true),
+                ),
+            )
+            val activeChild = Project(path = "/work/child", name = "Child")
+            val archivedB = Project(
+                path = "/work/b",
+                name = "Archived B",
+                folders = listOf("/work/b", "/work/shared"),
+                archivedAt = 1_000.0,
+            )
+            val archivedStandalone = Project(path = "/work/c", name = "Archived C", archivedAt = 1_500.0)
+            // Duplicate normalized path where archived entry precedes active entry.
+            val archivedDuplicateA = Project(path = "/work/a/", name = "Stale Archived A", archivedAt = 900.0)
+
+            val waitingActiveOwnerOverArchivedPath = waitingSession(
+                id = "w-owner-a",
+                projectPath = "/work/c",
+                projectOwner = "/work/a",
+            )
+            val waitingPromotedShared = waitingSession(
+                id = "w-shared",
+                projectPath = "/work/shared",
+            )
+            val archivedInChild = session("arch-child", "/work/child", archivedAt = 3_000.0)
+            val archivedInPromoted = session("arch-shared", "/work/shared", archivedAt = 3_100.0)
+
+            val state = HostUiState(
+                id = h.id,
+                name = h.knownHost.name,
+                linkVisual = HostLinkVisual.Online,
+                projects = listOf(archivedDuplicateA, archivedB, archivedStandalone, activeParent, activeChild),
+                sessions = listOf(
+                    waitingActiveOwnerOverArchivedPath,
+                    waitingPromotedShared,
+                    archivedInChild,
+                    archivedInPromoted,
+                ),
+                loaded = true,
+            )
+
+            val rows = HomeProject.rowsForHost(h, state)
+            val rowA = rows.first { it.project?.path == "/work/a" }
+            val rowChild = rows.first { it.project?.path == "/work/child" }
+
+            // Both waiting sessions land in active /work/a — no archived /work/b or /work/c fallback row is created.
+            assertEquals(setOf("w-owner-a", "w-shared"), rowA.nodes.mapNotNull { it.session?.id }.toSet())
+            assertTrue(rows.none { it.project?.path == "/work/b" || it.project?.path == "/work/c" })
+            assertEquals(2, state.cachedPermissionCount(inProject = "/work/a"))
+            assertEquals(0, state.cachedPermissionCount(inProject = "/work/child"))
+
+            // archivedCount on Parent A excludes Child's archived session, matching ArchivedSessionsModel.filter 1:1.
+            assertEquals(1, rowA.archivedCount)
+            assertEquals(1, rowChild.archivedCount)
+            assertEquals(
+                rowA.archivedCount,
+                ArchivedSessionsModel.filter(
+                    sessions = state.archivedSessions,
+                    project = ArchivedProjectFilter.Project("/work/a"),
+                    agentId = null,
+                    query = "",
+                    projectName = { state.projectName(it) },
+                    agentName = { state.agentName(it) },
+                    ownerIndex = state.projectOwnerIndex,
+                ).size,
+            )
+
+            // resolveProjectPageTarget prefers active /work/a over archivedDuplicateA (/work/a/).
+            val targetA = resolveProjectPageTarget(h, state, rows, "/work/a/")
+            assertEquals("/work/a", targetA.registeredProject?.path)
+            assertNull(targetA.registeredProject?.archivedAt)
+            assertTrue(targetA.canArchiveProject)
+            assertTrue(targetA.canStartSession)
+        } finally {
+            h.stop()
         }
     }
 }

@@ -150,7 +150,8 @@ fun ArchivedSessionsRedesignScreen(
     var agentMenuOpen by remember { mutableStateOf(false) }
 
     val searchWords = remember(query) { ArchivedSessionsModel.queryWords(query) }
-    val shown = remember(allArchived, projectFilter, agentFilter, query, hostState.projects, hostState.agents) {
+    val ownerIndex = hostState.projectOwnerIndex
+    val shown = remember(allArchived, projectFilter, agentFilter, query, ownerIndex, hostState.projects, hostState.agents) {
         ArchivedSessionsModel.filter(
             sessions = allArchived,
             project = projectFilter,
@@ -158,17 +159,29 @@ fun ArchivedSessionsRedesignScreen(
             query = query,
             projectName = { hostState.projectName(it) },
             agentName = { hostState.agentName(it) },
+            projects = hostState.projects,
+            ownerIndex = ownerIndex,
         )
     }
     val groups = remember(shown) { ArchivedSessionsModel.groupByDate(shown) }
-    val projectFacets = remember(allArchived, hostState.projects) {
+    val projectFacets = remember(allArchived, ownerIndex, hostState.projects) {
         ArchivedSessionsModel.projectFacets(
             sessions = allArchived,
             projectName = { hostState.projectName(it) },
             noProjectLabel = KettuStrings.t("No project"),
+            projects = hostState.projects,
+            ownerIndex = ownerIndex,
         )
     }
-    val agentFacets = remember(allArchived, projectFilter, hostState.projects, hostState.agents) {
+    val activeFacetPath = remember(projectFilter, projectFacets, ownerIndex) {
+        (projectFilter as? ArchivedProjectFilter.Project)?.let { pf ->
+            (projectFacets.firstOrNull {
+                ArchivedSessionsModel.matchesProjectFilter(pf, it.filter, ownerIndex = ownerIndex)
+            }?.filter as? ArchivedProjectFilter.Project)?.path
+                ?: ownerIndex.resolveTargetPath(pf.path)
+        }
+    }
+    val agentFacets = remember(allArchived, projectFilter, ownerIndex, hostState.projects, hostState.agents) {
         val scoped = ArchivedSessionsModel.filter(
             sessions = allArchived,
             project = projectFilter,
@@ -176,6 +189,8 @@ fun ArchivedSessionsRedesignScreen(
             query = "",
             projectName = { hostState.projectName(it) },
             agentName = { hostState.agentName(it) },
+            projects = hostState.projects,
+            ownerIndex = ownerIndex,
         )
         ArchivedSessionsModel.agentFacets(scoped, agentName = { hostState.agentName(it) })
     }
@@ -293,10 +308,10 @@ fun ArchivedSessionsRedesignScreen(
                         ) {
                             HostSystemIcon(system = hostState.platform, size = 11.dp, tint = colors.ink3)
                             val countSuffix = when {
-                                selecting -> when (val pf = projectFilter) {
+                                selecting -> when (projectFilter) {
                                     ArchivedProjectFilter.All -> null
                                     ArchivedProjectFilter.NoProject -> KettuStrings.t("No project")
-                                    is ArchivedProjectFilter.Project -> hostState.projectName(pf.path)
+                                    is ArchivedProjectFilter.Project -> hostState.projectName(activeFacetPath)
                                 }
                                 hasActiveFilter -> KettuStrings.tf("%d matches", shown.size)
                                 else -> allArchived.size.toString()
@@ -410,20 +425,23 @@ fun ArchivedSessionsRedesignScreen(
                         Box {
                             ArchivedFilterChip(
                                 active = active,
-                                label = when (val pf = projectFilter) {
+                                label = when (projectFilter) {
                                     ArchivedProjectFilter.All -> KettuStrings.t("Project")
                                     ArchivedProjectFilter.NoProject -> KettuStrings.t("No project")
-                                    is ArchivedProjectFilter.Project -> hostState.projectName(pf.path)
+                                    is ArchivedProjectFilter.Project -> hostState.projectName(activeFacetPath)
                                 },
                                 leading = {
-                                    when (val pf = projectFilter) {
+                                    when (projectFilter) {
                                         ArchivedProjectFilter.All -> KettuIconView(icon = KettuIcon.Folder, size = 14.dp, tint = colors.ink2)
                                         ArchivedProjectFilter.NoProject -> DashedFolderMark(size = 14.dp, color = colors.primaryInk)
-                                        is ArchivedProjectFilter.Project -> ProjectIconMark(
-                                            icon = hostState.projectIcon(pf.path),
-                                            size = 14.dp,
-                                            isRepository = hostState.project(pf.path)?.isRepository == true,
-                                        )
+                                        is ArchivedProjectFilter.Project -> {
+                                            val displayPath = activeFacetPath.orEmpty()
+                                            ProjectIconMark(
+                                                icon = hostState.projectIcon(displayPath),
+                                                size = 14.dp,
+                                                isRepository = hostState.project(displayPath)?.isRepository == true,
+                                            )
+                                        }
                                     }
                                 },
                                 onClick = { projectMenuOpen = true },
@@ -447,7 +465,11 @@ fun ArchivedSessionsRedesignScreen(
                                 )
                                 HorizontalDivider(thickness = 0.5.dp, color = colors.line)
                                 projectFacets.forEach { facet ->
-                                    val selected = projectFilter == facet.filter
+                                    val selected = ArchivedSessionsModel.matchesProjectFilter(
+                                        active = projectFilter,
+                                        candidate = facet.filter,
+                                        ownerIndex = ownerIndex,
+                                    )
                                     DropdownMenuItem(
                                         text = {
                                             Text(
@@ -642,12 +664,17 @@ fun ArchivedSessionsRedesignScreen(
                             key = { _, s -> "arch_${bucket}_${s.id}" },
                         ) { idx, summary ->
                             val isSelected = summary.id in selectedIds
+                            val rowProjectPath = if (summary.scratch) {
+                                ""
+                            } else {
+                                ownerIndex.resolveSessionBucket(summary.projectPath, summary.projectOwner).representativePath
+                            }
                             ArchivedSessionRowItem(
                                 host = host,
                                 summary = summary,
-                                projectLabel = if (summary.scratch) KettuStrings.t("No project") else hostState.projectName(summary.projectPath),
-                                projectIcon = if (summary.scratch) null else hostState.projectIcon(summary.projectPath),
-                                projectIsRepository = !summary.scratch && hostState.projects.firstOrNull { it.path == summary.projectPath }?.isRepository == true,
+                                projectLabel = if (summary.scratch) KettuStrings.t("No project") else hostState.projectName(rowProjectPath),
+                                projectIcon = if (summary.scratch) null else hostState.projectIcon(rowProjectPath),
+                                projectIsRepository = !summary.scratch && hostState.project(rowProjectPath)?.isRepository == true,
                                 searchWords = searchWords,
                                 online = online,
                                 selecting = selecting,

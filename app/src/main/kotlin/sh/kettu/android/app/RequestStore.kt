@@ -10,7 +10,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.decodeFromJsonElement
 import sh.kettu.android.ui.home.HomeNode
-import sh.kettu.android.ui.home.buildHostHomeTree
+import sh.kettu.android.ui.home.buildHostAttentionTree
 import sh.kettu.android.ui.home.displayTitle
 import sh.kettu.android.ui.home.isWaitingUser
 import sh.kettu.kit.client.routines
@@ -908,7 +908,7 @@ class RequestStore(
     ): List<Triple<HostModel, String, Double>> = buildList {
         for (host in hosts) {
             val st = hostStates[host.id] ?: continue
-            val nodes = buildHostHomeTree(host, st)
+            val nodes = buildHostAttentionTree(host, st)
             for (node in nodes) {
                 val task = node.task
                 if (task != null && node.ownWaits) {
@@ -987,7 +987,7 @@ class RequestStore(
 
         for (host in hosts) {
             val st = hostStates[host.id] ?: continue
-            val nodes = buildHostHomeTree(host, st).filter { it.needsYou }
+            val nodes = buildHostAttentionTree(host, st).filter { it.needsYou }
             for (node in nodes) {
                 val nodeTitle = node.session?.displayTitle ?: node.task?.title
                 if (node.session != null && node.session.isWaitingUser) {
