@@ -394,15 +394,16 @@ fun ProjectPageScreen(
     val hasTitleMenu = hasProjectSwitcherMenu(switcherChoices, activePath, project)
 
     // 仅当本项目内确实存在活跃 Bot 工作会话时才跨主机匹配所属 Bot，避免常态订阅全主机状态
-    val activeBotSessions = remember(activePath, canonicalPath, hostState.sessions) {
+    val activeBotSessions = remember(activePath, canonicalPath, hostState.sessions, hostState.projectOwnerIndex) {
         val path = canonicalPath ?: activePath ?: return@remember emptyList()
+        val targetKey = hostState.projectOwnerIndex.resolveTargetKey(path)
         hostState.sessions
             .filter { s ->
                 s.isBotWork &&
                     s.archivedAt == null &&
                     (s.isWorking || s.isWaitingUser) &&
                     !s.scratch &&
-                    sameProjectPathTarget(s.projectPath, path)
+                    hostState.projectOwnerIndex.resolveSessionKey(s.projectPath, s.projectOwner) == targetKey
             }
             .sortedByDescending { it.updatedAt }
     }

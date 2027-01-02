@@ -151,4 +151,102 @@ class ArchivedSessionsModelTest {
             ),
         )
     }
+
+    @Test
+    fun `cross-archived primary path collision keeps facet counts and filter results 1 to 1`() {
+        val activeA = Project(
+            path = "/work/a",
+            name = "Active A",
+            repositories = listOf(
+                ProjectRepository(path = "/work/b", name = "b", source = "discovered", git = true),
+            ),
+        )
+        val archivedB = Project(
+            path = "/work/b",
+            name = "Archived B",
+            folders = listOf("/work/b", "/work/c", "/work/b-extra"),
+            repositories = listOf(
+                ProjectRepository(path = "/work/d", name = "d", source = "discovered", git = true),
+            ),
+            archivedAt = 1_000.0,
+        )
+        val archivedC = Project(
+            path = "/work/c",
+            name = "Archived C",
+            folders = listOf("/work/c", "/work/c-extra"),
+            archivedAt = 1_100.0,
+        )
+        val archivedD = Project(
+            path = "/work/d",
+            name = "Archived D",
+            folders = listOf("/work/d", "/work/d-extra"),
+            archivedAt = 1_200.0,
+        )
+        val projects = listOf(activeA, archivedB, archivedC, archivedD)
+        val sessions = listOf(
+            archivedSession("s-c-extra", "/work/c-extra"),
+            archivedSession("s-d-extra", "/work/d-extra"),
+            archivedSession("s-b-extra", "/work/b-extra"),
+        )
+        val nameByPath = projects.associate { it.path to it.name }
+        val projectName: (String) -> String = { p -> nameByPath[p] ?: p.substringAfterLast('/') }
+
+        val facets = ArchivedSessionsModel.projectFacets(
+            sessions = sessions,
+            projectName = projectName,
+            projects = projects,
+        )
+        assertEquals(3, facets.size)
+        for (facet in facets) {
+            val counted = ArchivedSessionsModel.countForProject(sessions, facet.filter, projects = projects)
+            val filtered = ArchivedSessionsModel.filter(
+                sessions = sessions,
+                project = facet.filter,
+                agentId = null,
+                query = "",
+                projectName = projectName,
+                agentName = { it ?: "" },
+                projects = projects,
+            )
+            assertEquals(1, facet.count)
+            assertEquals(facet.count, counted)
+            assertEquals(facet.count, filtered.size)
+        }
+        assertEquals(
+            listOf("s-c-extra"),
+            ArchivedSessionsModel.filter(
+                sessions = sessions,
+                project = ArchivedProjectFilter.Project("/work/c"),
+                agentId = null,
+                query = "",
+                projectName = projectName,
+                agentName = { it ?: "" },
+                projects = projects,
+            ).map { it.id },
+        )
+        assertEquals(
+            listOf("s-d-extra"),
+            ArchivedSessionsModel.filter(
+                sessions = sessions,
+                project = ArchivedProjectFilter.Project("/work/d"),
+                agentId = null,
+                query = "",
+                projectName = projectName,
+                agentName = { it ?: "" },
+                projects = projects,
+            ).map { it.id },
+        )
+        assertEquals(
+            listOf("s-b-extra"),
+            ArchivedSessionsModel.filter(
+                sessions = sessions,
+                project = ArchivedProjectFilter.Project("/work/a"),
+                agentId = null,
+                query = "",
+                projectName = projectName,
+                agentName = { it ?: "" },
+                projects = projects,
+            ).map { it.id },
+        )
+    }
 }

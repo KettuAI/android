@@ -400,8 +400,8 @@ object HostFolderPath {
                 }
                 for (project in active) {
                     val primaryKey = normalizeProjectPathKey(project.path)
-                    val canonicalOwner = (if (primaryKey.isNotEmpty()) activeMap[primaryKey] else null)
-                        ?: project.path
+                    if (primaryKey.isEmpty()) continue
+                    val canonicalOwner = activeMap[primaryKey] ?: project.path
                     for (folder in project.folders.orEmpty()) {
                         normalizeProjectPathKey(folder)
                             .takeIf { it.isNotEmpty() }
@@ -410,8 +410,8 @@ object HostFolderPath {
                 }
                 for (project in active) {
                     val primaryKey = normalizeProjectPathKey(project.path)
-                    val canonicalOwner = (if (primaryKey.isNotEmpty()) activeMap[primaryKey] else null)
-                        ?: project.path
+                    if (primaryKey.isEmpty()) continue
+                    val canonicalOwner = activeMap[primaryKey] ?: project.path
                     for (repo in project.repositories.orEmpty()) {
                         normalizeProjectPathKey(repo.path)
                             .takeIf { it.isNotEmpty() }
@@ -420,9 +420,10 @@ object HostFolderPath {
                 }
 
                 // Archived pass: primary -> explicit folders -> discovered repos.
-                // Keys already owned by an active project stay in activeMap; if an archived
-                // project's primary path is already owned by an active project, promote its
-                // unclaimed folders/repos to that active owner to keep the map idempotent.
+                // Keys already owned by an active project stay in activeMap; keys owned by another
+                // archived project stay in archivedMap so the two maps remain strictly disjoint.
+                // If an archived project's primary path is already owned by an active project,
+                // promote its unclaimed folders/repos to that active owner to keep idempotence.
                 for (project in archived) {
                     val key = normalizeProjectPathKey(project.path)
                     if (key.isNotEmpty() && key !in activeMap) {
@@ -431,12 +432,12 @@ object HostFolderPath {
                 }
                 for (project in archived) {
                     val primaryKey = normalizeProjectPathKey(project.path)
-                    val activeAlias = if (primaryKey.isNotEmpty()) activeMap[primaryKey] else null
-                    val archivedCanonical = (if (primaryKey.isNotEmpty()) archivedMap[primaryKey] else null)
-                        ?: project.path
+                    if (primaryKey.isEmpty()) continue
+                    val activeAlias = activeMap[primaryKey]
+                    val archivedCanonical = archivedMap[primaryKey] ?: project.path
                     for (folder in project.folders.orEmpty()) {
                         val key = normalizeProjectPathKey(folder)
-                        if (key.isEmpty() || key in activeMap) continue
+                        if (key.isEmpty() || key in activeMap || key in archivedMap) continue
                         if (activeAlias != null) {
                             activeMap.putIfAbsent(key, activeAlias)
                         } else {
@@ -446,12 +447,12 @@ object HostFolderPath {
                 }
                 for (project in archived) {
                     val primaryKey = normalizeProjectPathKey(project.path)
-                    val activeAlias = if (primaryKey.isNotEmpty()) activeMap[primaryKey] else null
-                    val archivedCanonical = (if (primaryKey.isNotEmpty()) archivedMap[primaryKey] else null)
-                        ?: project.path
+                    if (primaryKey.isEmpty()) continue
+                    val activeAlias = activeMap[primaryKey]
+                    val archivedCanonical = archivedMap[primaryKey] ?: project.path
                     for (repo in project.repositories.orEmpty()) {
                         val key = normalizeProjectPathKey(repo.path)
-                        if (key.isEmpty() || key in activeMap) continue
+                        if (key.isEmpty() || key in activeMap || key in archivedMap) continue
                         if (activeAlias != null) {
                             activeMap.putIfAbsent(key, activeAlias)
                         } else {

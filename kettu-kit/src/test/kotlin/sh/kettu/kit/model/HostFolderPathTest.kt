@@ -230,4 +230,80 @@ class HostFolderPathTest {
         assertFalse(unmatched.isCanonicalOwner)
         assertEquals(unmatched.key, index.resolveTargetKey(unmatched.representativePath))
     }
+
+    @Test
+    fun `ProjectOwnerIndex keeps archived primary paths disjoint during active-alias promotion and skips blank primaries`() {
+        val activeA = Project(
+            path = "/work/a",
+            name = "Active A",
+            repositories = listOf(
+                ProjectRepository(path = "/work/b", name = "b", source = "discovered", git = true),
+            ),
+        )
+        val archivedB = Project(
+            path = "/work/b",
+            name = "Archived B",
+            folders = listOf("/work/b", "/work/c", "/work/b-unclaimed"),
+            repositories = listOf(
+                ProjectRepository(path = "/work/d", name = "d", source = "discovered", git = true),
+            ),
+            archivedAt = 1_000.0,
+        )
+        val archivedC = Project(
+            path = "/work/c",
+            name = "Archived C",
+            folders = listOf("/work/c", "/work/c-extra"),
+            archivedAt = 1_100.0,
+        )
+        val archivedD = Project(
+            path = "/work/d",
+            name = "Archived D",
+            folders = listOf("/work/d", "/work/d-extra"),
+            archivedAt = 1_200.0,
+        )
+        val malformedActive = Project(
+            path = "   ",
+            name = "Malformed Active",
+            folders = listOf("/work/orphan"),
+        )
+        val malformedArchived = Project(
+            path = "",
+            name = "Malformed Archived",
+            repositories = listOf(
+                ProjectRepository(path = "/work/orphan-repo", name = "orphan-repo", source = "discovered", git = true),
+            ),
+            archivedAt = 1_300.0,
+        )
+
+        val index = HostFolderPath.ProjectOwnerIndex.from(
+            listOf(activeA, archivedB, archivedC, archivedD, malformedActive, malformedArchived),
+        )
+
+        // Archived C and D retain their own primary paths and stay fixed points (never overwritten by B's activeAlias).
+        val cExtra = index.resolveSessionBucket("/work/c-extra", null)
+        assertEquals("/work/c", cExtra.key)
+        assertEquals("/work/c", cExtra.representativePath)
+        assertTrue(cExtra.isArchivedOwner)
+        assertEquals(cExtra.key, index.resolveTargetKey(cExtra.representativePath))
+
+        val dExtra = index.resolveSessionBucket("/work/d-extra", null)
+        assertEquals("/work/d", dExtra.key)
+        assertEquals("/work/d", dExtra.representativePath)
+        assertTrue(dExtra.isArchivedOwner)
+        assertEquals(dExtra.key, index.resolveTargetKey(dExtra.representativePath))
+
+        // Unclaimed folder of B still promotes cleanly to active A.
+        val bUnclaimed = index.resolveSessionBucket("/work/b-unclaimed", null)
+        assertEquals("/work/a", bUnclaimed.key)
+        assertFalse(bUnclaimed.isArchivedOwner)
+        assertEquals(bUnclaimed.key, index.resolveTargetKey(bUnclaimed.representativePath))
+
+        // Malformed projects with blank primary paths do not pollute ownership.
+        val orphan = index.resolveSessionBucket("/work/orphan", null)
+        assertEquals("/work/orphan", orphan.key)
+        assertFalse(orphan.isCanonicalOwner)
+        val orphanRepo = index.resolveSessionBucket("/work/orphan-repo", null)
+        assertEquals("/work/orphan-repo", orphanRepo.key)
+        assertFalse(orphanRepo.isCanonicalOwner)
+    }
 }
