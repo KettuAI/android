@@ -129,6 +129,9 @@ class HostClockHostModelTest {
         val computer = Computer(hostNow = PHONE_NOW + 45_000.0)
         val host = connect(computer)
         try {
+            computer.hostNow = 1e20
+            host.client.snapshot("s")
+            assertEquals(-45_000L, host.state.value.minClockOffsetMs)
             computer.hostNow = PHONE_NOW.toDouble()
             host.handleChannelMessage(ChannelMessage.State(ConnectionState.Offline()))
             runCurrent()

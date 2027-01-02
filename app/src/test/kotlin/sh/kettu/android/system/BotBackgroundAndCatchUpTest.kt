@@ -481,6 +481,7 @@ class BotBackgroundAndCatchUpTest {
             attention = SessionAttention.NONE,
             endedAtMs = 945_000L,
         )
+        restartedTracker.markLiveNotified("host-1", "s-b-main", null)
         restartedTracker.markSeenOrHandledOnline("host-1", unreadDroppedBeforeAttention)
         restartedTracker.markSeenOrHandledOnline("host-1", readOnlineElsewhere)
         val afterOnlineEdge = restartedTracker.reconcileOnReconnect(
@@ -491,6 +492,12 @@ class BotBackgroundAndCatchUpTest {
             ),
         )
         assertEquals(listOf("s-a-main"), afterOnlineEdge.map { it.sessionId })
+        val previous = botMainSession("s-a-main", "bot-a", endedAtMs = 946_000L)
+        restartedTracker.markLiveNotified("host-1", previous.id, previous)
+        val latest = bots.map { botMainSession(it.mainSessionId!!, it.id, endedAtMs = 949_000L) }
+        val snapshots = BotReplyCatchUpTracker.collectSnapshots(latest, bots)
+        val caught = restartedTracker.reconcileOnReconnect("host-1", snapshots)
+        assertEquals(listOf("s-b-main"), caught.map { it.sessionId })
     }
 
     @Test

@@ -128,6 +128,7 @@ import sh.kettu.kit.client.pluginRefs
 import sh.kettu.kit.client.removeProject as rpcRemoveProject
 import sh.kettu.kit.client.updateRoutine as rpcUpdateRoutine
 import sh.kettu.kit.client.updateTask as rpcUpdateTask
+import sh.kettu.kit.core.str
 import sh.kettu.kit.model.ChangedFile
 import sh.kettu.kit.model.IssueLookup
 import sh.kettu.kit.model.SessionBrowserTab
@@ -326,6 +327,8 @@ data class HostUiState(
     val disconnectedAtMs: Long? = null,
     /** How far this phone's clock is ahead of this computer's, or 0 when not known. */
     val clockOffsetMs: Long = 0L,
+    /** Lower bound on phone time minus host time, or null without a usable sample. */
+    val minClockOffsetMs: Long? = null,
     val retryAttempt: Int = 0,
     val retryUntilMs: Long = 0L,
     val terminalAllowed: Boolean = false,
@@ -2802,10 +2805,23 @@ class HostModel(
 
     private fun learnClock(snapshot: SessionSnapshot, sentAtMs: Long) {
         val before = _state.value
+        val received = nowMs()
+        val sample = snapshot.hostNow?.takeIf { it > 0.0 && it < Long.MAX_VALUE.toDouble() }
+            ?.let { runCatching { Math.subtractExact(sentAtMs, it.toLong()) }.getOrNull() }
+        if (received < sentAtMs || (snapshot.hostNow != null && sample == null)) {
+            clockEpoch.compareAndSet(before.connectionEpoch, -1L)
+            return
+        }
+        if (sample == null && !SessionStatus.fromRaw(snapshot.session.str("status")).isRunning) return
         if (snapshot.hostNow != null) clockEpoch.set(before.connectionEpoch)
-        val offset = clockOffsetAfter(before.clockOffsetMs, snapshot, sentAtMs, nowMs())
-        if (offset == before.clockOffsetMs) return
-        _state.update { it.copy(clockOffsetMs = offset) }
+        var changed = false
+        _state.update { cur ->
+            if (cur.connectionEpoch != before.connectionEpoch) return
+            val offset = clockOffsetAfter(cur.clockOffsetMs, snapshot, sentAtMs, received)
+            changed = offset != cur.clockOffsetMs
+            cur.copy(clockOffsetMs = offset, minClockOffsetMs = sample)
+        }
+        if (!changed) return
         runCatching { app?.syncWidgetsAndLiveNotifications() }
     }
 

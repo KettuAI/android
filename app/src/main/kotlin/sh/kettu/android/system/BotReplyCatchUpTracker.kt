@@ -7,6 +7,7 @@ import sh.kettu.android.app.KettuStrings
 import sh.kettu.kit.core.KettuJson
 import sh.kettu.kit.model.BotChatKind
 import sh.kettu.kit.model.BotView
+import sh.kettu.kit.model.CLOCK_SKEW_MS
 import sh.kettu.kit.model.LastTurn
 import sh.kettu.kit.model.SessionAttention
 import sh.kettu.kit.model.SessionOrigin
@@ -334,6 +335,7 @@ internal class BotReplyCatchUpTracker(
         snapshots: List<BotReplySnapshot>,
         notificationsAllowed: Boolean = true,
         hostTurnEndedAllowed: Boolean = true,
+        minClockOffsetMs: Long? = null,
     ): List<CaughtUpBotReply> = synchronized(lock) {
         val nowMs = clock()
         pruneLiveGraceLocked(nowMs)
@@ -393,6 +395,9 @@ internal class BotReplyCatchUpTracker(
             val inLiveGrace = liveAt != null && (nowMs - liveAt) <= LIVE_NOTIFY_GRACE_MS
             if (inLiveGrace) {
                 liveNotifiedAtMs.remove(liveKey)
+                if (snap.lastTurn == null || minClockOffsetMs == null) continue
+                val earliest = reply.endedAtMs.toBigInteger() + minClockOffsetMs.toBigInteger()
+                if (earliest <= liveAt.toBigInteger() + CLOCK_SKEW_MS.toBigInteger()) continue
             }
 
             val shouldNotify = snap.attention == SessionAttention.UNREAD &&
@@ -401,8 +406,7 @@ internal class BotReplyCatchUpTracker(
                 hostTurnEndedAllowed &&
                 snap.botNotifyDone &&
                 !snap.muted &&
-                !snap.isShowingOnPhone &&
-                !inLiveGrace
+                !snap.isShowingOnPhone
 
             if (shouldNotify) {
                 caughtUp.add(
@@ -439,7 +443,7 @@ internal class BotReplyCatchUpTracker(
         liveNotifiedAtMs[liveKey(hostId, sessionId)] = clock()
         if (summary != null) {
             val reply = extractReplyId(summary) ?: return
-            recordHandledReplyLocked(hostId, sessionId, reply)
+            recordHandledReplyLocked(hostId, sessionId, reply, clearLiveGrace = false)
         }
     }
 
@@ -454,7 +458,6 @@ internal class BotReplyCatchUpTracker(
     }
 
     fun markSessionSeen(hostId: String, sessionId: String, summary: SessionSummary?) = synchronized(lock) {
-        liveNotifiedAtMs[liveKey(hostId, sessionId)] = clock()
         if (summary != null) {
             val reply = extractReplyId(summary) ?: return
             recordHandledReplyLocked(hostId, sessionId, reply)
@@ -468,9 +471,12 @@ internal class BotReplyCatchUpTracker(
         store.remove(hostId)
     }
 
-    private fun recordHandledReplyLocked(hostId: String, sessionId: String, reply: HandledBotReply) {
+    private fun recordHandledReplyLocked(
+        hostId: String, sessionId: String, reply: HandledBotReply, clearLiveGrace: Boolean = true,
+    ) {
         val record = loadRecordLocked(hostId)
         val prev = record.handledReplies[sessionId]
+        if (prev == null && reply.endedAtMs <= record.baselineWaterMarkMs) return
         if (prev != null && (prev.replyKey == reply.replyKey || reply.endedAtMs <= prev.endedAtMs)) {
             return
         }
@@ -484,6 +490,7 @@ internal class BotReplyCatchUpTracker(
                 baselineWaterMarkMs = nextWatermark,
             ),
         )
+        if (clearLiveGrace) liveNotifiedAtMs.remove(liveKey(hostId, sessionId))
     }
 
     private fun loadRecordLocked(hostId: String): HostBotReplyRecord {
